@@ -65,7 +65,7 @@ A small spreadsheet. Move with the arrows; **Return** (or **F2**) edits a cell; 
 
 ## 6. Interceptor: the network side
 
-Interceptor looks at the wireless and network side. It only **observes**: it does not capture other people's traffic. Switch tabs with Left / Right.
+Interceptor looks at the wireless and network side. It only **observes**: it does not capture other people's traffic. It opens on four tools: **Network** (ETH, LAN, Ping, Link), **Wireless** (Wi-Fi, BT, BLE, IR), **Signals** (OSC) and **Capture** (not built yet). Choose one with Left / Right and press Return; inside, Left / Right switch tabs and Esc goes back to the tools.
 
 **Wi-Fi** lists the networks around you with signal, channel band and security. The one you are on is marked.
 
@@ -88,11 +88,13 @@ Interceptor looks at the wireless and network side. It only **observes**: it doe
 
 ## 7. Devices: the wired side
 
-The **Devices** app (icon: a bundle of cables) shows what is plugged in or wired to the Cardputer: a tree of devices by category, then tabs for USB, Serial, I2C, GPIO, 1-Wire, Grove and a sensor log you can save as a CSV (open it in Graph).
+The **Devices** app (icon: a bundle of cables) shows what is plugged in or wired to the Cardputer. It works like Interceptor, with four tools: **Devices** (a tree of devices by category, USB), **Ports** (Serial, I2C, GPIO, 1-Wire, Grove), **Sensors** (a sensor log you can save as a CSV; open it in Graph) and **Audio** (not built yet).
 
 <p><img src="screenshots/guide/en-devices-devices.png" width="320" alt="Devices"></p>
 
 Some tabs need a package (`i2c-tools`, `gpiod`); the app offers to install it and asks for your password when apt needs it.
+
+MIDI has its own app, **MIDI**: **Listen** shows incoming messages, **Connect** lists the ALSA MIDI ports. **Play** and **Library** are not built yet.
 
 ## 8. Lock screen
 

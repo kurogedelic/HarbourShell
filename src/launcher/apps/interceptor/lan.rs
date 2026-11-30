@@ -1251,9 +1251,11 @@ mod tests {
         }
         assert!(!a.lan.pscan.running);
         assert_eq!(a.lan.devices[i].open, Some(vec![80, 443, 631, 9100]), "only the ports of the common list");
-        // Esc: back to the list, then it would quit.
+        // Esc: back to the list, then to the top screen, then it quits.
         assert!(matches!(a.key(Keycode::Escape, Mod::NOMOD, false, &ctx), AppAction::None));
         assert!(!a.lan.detail);
+        assert!(matches!(a.key(Keycode::Escape, Mod::NOMOD, false, &ctx), AppAction::None));
+        assert_eq!(a.group, None);
         assert!(matches!(a.key(Keycode::Escape, Mod::NOMOD, false, &ctx), AppAction::Quit));
     }
 

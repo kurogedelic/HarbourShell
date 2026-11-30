@@ -1,7 +1,11 @@
-//! Interceptor: a signal-interceptor dashboard. One page per thing the machine can hear or touch
-//! (Left/Right, Tab or the arrow tabs at both ends of the strip): Ethernet, Wi-Fi, Bluetooth
-//! (paired devices), BLE (advertisement scan), IR receiver, the Grove port, USB host, serial
-//! ports, I2C, GPIO, 1-Wire, OSC, MIDI and the Device tree. The wired buses live in `ports.rs`.
+//! Interceptor: a signal-interceptor dashboard. One page per thing the machine can hear or touch:
+//! Ethernet, Wi-Fi, Bluetooth (paired devices), BLE (advertisement scan), IR receiver, the Grove
+//! port, USB host, serial ports, I2C, GPIO, 1-Wire, OSC, MIDI and the Device tree. The wired buses
+//! live in `ports.rs`.
+//!
+//! The same core is Interceptor, Devices and MIDI (a [`Side`] each). An app opens on a top screen of
+//! four tools (`home.rs`); a tool shows its pages as tabs (Left/Right, Tab or the arrow tabs at both
+//! ends of the strip) and Esc goes back to the tools.
 //!
 //! Hardware access is split from drawing:
 //! * pure parsers (`/proc/net/dev`, `bluetoothctl`, sysfs USB, `aseqdump`, a MIDI
@@ -45,62 +49,100 @@ use crate::ui;
 
 // ===================================================================== layout
 
+mod glyphs;
+mod home;
 mod lan;
 mod netpages;
 mod ports;
 mod sensor;
+use home::*;
 use lan::*;
 use netpages::*;
 use ports::*;
 use sensor::*;
 
-const TABS: [&str; 18] = ["ETH", "Wi-Fi", "BT", "BLE", "IR", "Grove", "USB", "Serial", "I2C", "GPIO", "1-Wire", "OSC", "MIDI", "Device", "Ping", "Link", "Sensor", "LAN"];
+const TABS: [&str; 19] = ["ETH", "Wi-Fi", "BT", "BLE", "IR", "Grove", "USB", "Serial", "I2C", "GPIO", "1-Wire", "OSC", "MIDI", "Device", "Ping", "Link", "Sensor", "LAN", "Ports"];
 /// Pages (one per tab) of the shared core; each app shows the ones of its [`Side`].
 const NP: usize = TABS.len();
 
-/// Which of the shared pages an app shows: Interceptor is the wireless / network half (it only
-/// observes), Hardware the wired parts and the device tree.
+/// Which of the shared pages an app shows: Interceptor watches networks and signals (it only
+/// observes), Devices the wired parts and the device tree, MIDI the MIDI ports.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Side {
     Wireless,
     Hardware,
-    /// Every page (tests of the shared core).
+    Midi,
+    /// Every page in one group (tests of the shared core).
     #[cfg(test)]
     All,
 }
 
-const WIRELESS_PAGES: [usize; 9] = [PAGE_ETH, PAGE_WIFI, PAGE_LAN, PAGE_PING, PAGE_LINK, PAGE_BT, PAGE_BLE, PAGE_IR, PAGE_OSC];
-const WIRELESS_TABS: [&str; 9] = ["ETH", "Wi-Fi", "LAN", "Ping", "Link", "BT", "BLE", "IR", "OSC"];
-const HARDWARE_PAGES: [usize; 9] = [PAGE_DEV, PAGE_USB, PAGE_SER, PAGE_I2C, PAGE_GPIO, PAGE_W1, PAGE_GROVE, PAGE_SENSOR, PAGE_MIDI];
-const HARDWARE_TABS: [&str; 9] = ["Device", "USB", "Serial", "I2C", "GPIO", "1-Wire", "Grove", "Sensor", "MIDI"];
+/// One of the four tools on an app's top screen: a name, a picture and the pages it opens as tabs.
+/// A group without pages is not built yet: its icon is greyed out and `note` says why.
+pub struct Group {
+    pub name: &'static str,
+    pub glyph: &'static [&'static str],
+    pub pages: &'static [usize],
+    /// The tab label of each page (`TABS[page]`).
+    pub labels: &'static [&'static str],
+    pub note: &'static str,
+}
+
+const fn group(name: &'static str, glyph: &'static [&'static str], pages: &'static [usize], labels: &'static [&'static str]) -> Group {
+    Group { name, glyph, pages, labels, note: "" }
+}
+
+const fn not_built(name: &'static str, glyph: &'static [&'static str], note: &'static str) -> Group {
+    Group { name, glyph, pages: &[], labels: &[], note }
+}
+
+const WIRELESS_GROUPS: [Group; 4] = [
+    group("Network", &glyphs::NETWORK, &[PAGE_ETH, PAGE_LAN, PAGE_PING, PAGE_LINK], &["ETH", "LAN", "Ping", "Link"]),
+    group("Wireless", &glyphs::WIRELESS, &[PAGE_WIFI, PAGE_BT, PAGE_BLE, PAGE_IR], &["Wi-Fi", "BT", "BLE", "IR"]),
+    group("Signals", &glyphs::SIGNALS, &[PAGE_OSC], &["OSC"]),
+    not_built("Capture", &glyphs::CAPTURE, "Packet capture is not built yet."),
+];
+const HARDWARE_GROUPS: [Group; 4] = [
+    group("Devices", &glyphs::DEVICES, &[PAGE_DEV, PAGE_USB], &["Device", "USB"]),
+    group("Ports", &glyphs::PORTS, &[PAGE_SER, PAGE_I2C, PAGE_GPIO, PAGE_W1, PAGE_GROVE], &["Serial", "I2C", "GPIO", "1-Wire", "Grove"]),
+    group("Sensors", &glyphs::SENSORS, &[PAGE_SENSOR], &["Sensor"]),
+    not_built("Audio", &glyphs::AUDIO, "The audio tools are not built yet."),
+];
+const MIDI_GROUPS: [Group; 4] = [
+    group("Listen", &glyphs::LISTEN, &[PAGE_MIDI], &["MIDI"]),
+    not_built("Play", &glyphs::PLAY, "Sending MIDI is not built yet."),
+    group("Connect", &glyphs::CONNECT, &[PAGE_MIDI_PORTS], &["Ports"]),
+    not_built("Library", &glyphs::LIBRARY, "SysEx and MIDI files are not built yet."),
+];
 #[cfg(test)]
-const ALL_PAGES: [usize; NP] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
+const ALL_PAGES: [usize; NP] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
+#[cfg(test)]
+const ALL_GROUPS: [Group; 1] = [group("All", &glyphs::DEVICES, &ALL_PAGES, &TABS)];
 
 impl Side {
-    /// Global page ids in tab order.
-    fn pages(self) -> &'static [usize] {
+    /// The tools of the top screen, in order.
+    fn groups(self) -> &'static [Group] {
         match self {
-            Side::Wireless => &WIRELESS_PAGES,
-            Side::Hardware => &HARDWARE_PAGES,
+            Side::Wireless => &WIRELESS_GROUPS,
+            Side::Hardware => &HARDWARE_GROUPS,
+            Side::Midi => &MIDI_GROUPS,
             #[cfg(test)]
-            Side::All => &ALL_PAGES,
+            Side::All => &ALL_GROUPS,
         }
     }
-    fn labels(self) -> &'static [&'static str] {
-        match self {
-            Side::Wireless => &WIRELESS_TABS,
-            Side::Hardware => &HARDWARE_TABS,
-            #[cfg(test)]
-            Side::All => &TABS,
-        }
+    /// The group that shows page `p`.
+    fn group_of(self, p: usize) -> Option<usize> {
+        self.groups().iter().position(|g| g.pages.contains(&p))
     }
     fn title(self) -> &'static str {
         match self {
             Side::Hardware => "Devices",
+            Side::Midi => "MIDI",
             _ => "Interceptor",
         }
     }
 }
+
 /// The strip leaves 8 px at the right end for the pause mark.
 fn tabs_room() -> i32 {
     widgets::folder_room() - 8
@@ -159,6 +201,7 @@ const PAGE_PING: usize = 14;
 const PAGE_LINK: usize = 15;
 const PAGE_SENSOR: usize = 16;
 const PAGE_LAN: usize = 17;
+const PAGE_MIDI_PORTS: usize = 18;
 const OSC_PORTS: [u16; 8] = [7000, 8000, 9000, 9001, 10111, 57120, 57110, 12000];
 const OSC_LOG_CAP: usize = 500;
 
@@ -857,8 +900,8 @@ fn body_scrollbar_rect() -> Rect {
 }
 
 /// `active` is the tab position (not the page id).
-fn tabs_strip(side: Side, active: usize, first: usize) -> widgets::FolderScroll<'static> {
-    widgets::FolderScroll::new(side.labels(), active, first, tabs_room())
+fn tabs_strip(labels: &'static [&'static str], active: usize, first: usize) -> widgets::FolderScroll<'static> {
+    widgets::FolderScroll::new(labels, active, first, tabs_room())
 }
 
 fn dev_tree_rect() -> Rect {
@@ -1853,6 +1896,12 @@ fn short_src(s: &str) -> String {
 
 pub struct Interceptor {
     side: Side,
+    /// The group whose pages are open as tabs; None = the top screen of four tools.
+    group: Option<usize>,
+    /// The tool chosen on the top screen.
+    home_cur: usize,
+    /// The page each group shows when it is opened again (the last one used).
+    group_page: [usize; 4],
     ping: PingView,
     link: LinkLog,
     /// Own workers (not tied to the page in front): a ping run goes on while another tab is open,
@@ -1933,8 +1982,17 @@ impl Interceptor {
     fn with_side(mock: bool, side: Side) -> Self {
         let (tx, rx) = channel();
         let now = Instant::now();
+        let groups = side.groups();
+        let mut group_page = [0; 4];
+        for (i, g) in groups.iter().enumerate() {
+            group_page[i] = g.pages.first().copied().unwrap_or(0);
+        }
         let mut s = Self {
             side,
+            // A side with one group (tests) has no top screen.
+            group: if groups.len() == 1 { Some(0) } else { None },
+            home_cur: 0,
+            group_page,
             ping: PingView::new(),
             link: LinkLog::new(),
             ping_worker: None,
@@ -1947,7 +2005,7 @@ impl Interceptor {
             lan_worker: None,
             lan_port_worker: None,
             mock,
-            page: side.pages()[0],
+            page: group_page[0],
             paused: false,
             t0: now,
             scroll: [0; NP],
@@ -2044,7 +2102,7 @@ impl Interceptor {
     // ---------------------------------------------------------- page workers
 
     fn ensure_worker(&mut self) {
-        if self.mock || self.last_page_started == Some(self.page) {
+        if self.mock || self.group.is_none() || self.last_page_started == Some(self.page) {
             return;
         }
         self.worker = None; // Drop stops the previous one.
@@ -2058,7 +2116,7 @@ impl Interceptor {
                 self.osc.err = None;
                 Some((PAGE_OSC, start_osc(tx, self.osc.port())))
             }
-            PAGE_MIDI => Some((PAGE_MIDI, start_midi(tx))),
+            PAGE_MIDI | PAGE_MIDI_PORTS => Some((self.page, start_midi(tx))),
             PAGE_WIFI | PAGE_SER | PAGE_I2C | PAGE_GPIO | PAGE_W1 | PAGE_GROVE => self.ports.start(self.page, tx).map(|w| (self.page, w)),
             PAGE_IR => {
                 self.ir_hw = detect_ir();
@@ -2071,32 +2129,76 @@ impl Interceptor {
         };
     }
 
+    /// The group open as tabs.
+    fn grp(&self) -> Option<&'static Group> {
+        self.group.map(|g| &self.side.groups()[g])
+    }
+
+    /// Pages of the open group, in tab order (none on the top screen).
+    fn tab_pages(&self) -> &'static [usize] {
+        self.grp().map_or(&[], |g| g.pages)
+    }
+
+    fn tab_labels(&self) -> &'static [&'static str] {
+        self.grp().map_or(&[], |g| g.labels)
+    }
+
     /// The tab position of the page in front.
     fn pos(&self) -> usize {
-        self.side.pages().iter().position(|&q| q == self.page).unwrap_or(0)
+        self.tab_pages().iter().position(|&q| q == self.page).unwrap_or(0)
     }
 
-    /// Move `d` tabs (wraps).
+    /// Move `d` tabs within the open group (wraps).
     fn step_tab(&mut self, d: isize) {
-        let n = self.side.pages().len() as isize;
-        let to = (self.pos() as isize + d).rem_euclid(n) as usize;
-        self.set_page(self.side.pages()[to]);
+        let pages = self.tab_pages();
+        if pages.is_empty() {
+            return;
+        }
+        let to = (self.pos() as isize + d).rem_euclid(pages.len() as isize) as usize;
+        self.set_page(pages[to]);
     }
 
-    /// `p` is a page id; one this side does not show is ignored.
+    /// Show page `p`, opening the group it belongs to; a page this side does not show is ignored.
     fn set_page(&mut self, p: usize) {
-        let Some(pos) = self.side.pages().iter().position(|&q| q == p) else { return };
-        let p = self.side.pages()[pos];
+        let Some(g) = self.side.group_of(p) else { return };
+        let grp = &self.side.groups()[g];
+        let pos = grp.pages.iter().position(|&q| q == p).unwrap_or(0);
         if p != self.page {
             // A port is only open while its page is in front.
             self.ports.leave(self.page);
         }
-        self.page = p;
-        self.tab_first = widgets::FolderScroll::follow(self.side.labels(), pos, self.tab_first, tabs_room());
-        self.last_page_started = None;
-        if self.worker.is_some() {
-            self.worker = None;
+        if self.group != Some(g) {
+            self.tab_first = 0;
         }
+        self.page = p;
+        self.group = Some(g);
+        self.home_cur = g;
+        self.group_page[g] = p;
+        self.tab_first = widgets::FolderScroll::follow(grp.labels, pos, self.tab_first, tabs_room());
+        self.last_page_started = None;
+        self.worker = None;
+    }
+
+    /// Open tool `g` of the top screen at the page used last; false when it is not built yet.
+    fn open_group(&mut self, g: usize) -> bool {
+        match self.side.groups().get(g) {
+            Some(grp) if !grp.pages.is_empty() => {
+                self.set_page(self.group_page[g]);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Back to the top screen: the page's worker stops and its port closes.
+    fn go_home(&mut self) {
+        let Some(g) = self.group else { return };
+        self.ports.leave(self.page);
+        self.worker = None;
+        self.last_page_started = None;
+        self.sb_drag = false;
+        self.home_cur = g;
+        self.group = None;
     }
 
     fn apply(&mut self, ev: Ev) {
@@ -2172,6 +2274,7 @@ impl Interceptor {
             PAGE_OSC => (self.osc.log.len(), (body_rows() - 2) as usize),
             PAGE_IR if self.log_page() => (self.ir_log.len(), (body_rows() - 1) as usize),
             PAGE_MIDI => (self.midi.log.len(), (body_rows() - 3) as usize),
+            PAGE_MIDI_PORTS => (self.midi.ports.len(), (body_rows() - 1) as usize),
             PAGE_USB => (self.usb_rows().len(), (body_rows() - 1) as usize),
             PAGE_LAN if self.lan.accepted && !self.lan.detail && self.lan.pscan.edit.is_none() => (self.lan.devices.len(), (body_rows() - 1) as usize),
             PAGE_LAN => (0, 0),
@@ -2219,7 +2322,7 @@ impl Interceptor {
             PAGE_BLE => (1, 2),
             PAGE_OSC => (2, 1),
             PAGE_MIDI => (3, 1),
-            PAGE_USB => (1, 1),
+            PAGE_USB | PAGE_MIDI_PORTS => (1, 1),
             p => (self.ports.dims(p)?.2, 1),
         };
         let start = if self.log_page() { total.saturating_sub(vis).saturating_sub(self.scroll[self.page]) } else { self.scroll[self.page] };
@@ -2487,7 +2590,7 @@ fn rssi_meter(c: &mut Canvas, ctx: &Ctx, x: i32, y: i32, rssi: Option<i16>) {
 
 impl Interceptor {
     fn draw_tabs(&self, c: &mut Canvas, ctx: &Ctx, p: &Pal) {
-        tabs_strip(self.side, self.pos(), self.tab_first).draw_strip(c, ctx.fs, ctx.tm);
+        tabs_strip(self.tab_labels(), self.pos(), self.tab_first).draw_strip(c, ctx.fs, ctx.tm);
         if self.paused {
             // Two thin bars in the free 4 px at the right end of the strip.
             ui::fill_rect(c, Rect::new(grid::sw() - 10, grid::BAR_H + 6, 1, 8), p.ink);
@@ -2835,6 +2938,46 @@ impl Interceptor {
     }
 }
 
+impl Interceptor {
+    /// MIDI Connect: the ALSA sequencer ports Listen reads from.
+    fn draw_midi_ports(&mut self, c: &mut Canvas, ctx: &Ctx, p: &Pal) {
+        const PG: usize = PAGE_MIDI_PORTS;
+        const ID_W: i32 = 48;
+        const KIND_W: i32 = 64;
+        let ports = &self.midi.ports;
+        let count = if self.midi.ports_known { ports.len().to_string() } else { String::new() };
+        header_band(c, ctx, p, 0, "ALSA MIDI ports", &count);
+        let vis = (body_rows() - 1) as usize;
+        self.scroll[PG] = self.scroll[PG].min(ports.len().saturating_sub(vis));
+        if ports.is_empty() {
+            let msg = if self.midi.ports_known { "No MIDI ports. Plug in a USB MIDI device." } else { "Looking for MIDI ports..." };
+            text_row(c, ctx, LIST_X + 4, BODY_Y + ROW, list_w() - 8, msg, p.faint);
+        }
+        for (i, port) in ports.iter().enumerate().skip(self.scroll[PG]).take(vis) {
+            let row = row_rect(1 + (i - self.scroll[PG]) as i32);
+            let (fg, sub) = row_style(c, ctx, p, row, i, i == self.cur[PG]);
+            let (id, name) = port.split_once(' ').unwrap_or((port.as_str(), ""));
+            text_data(c, ctx, row.x() + 4, row.y(), ID_W - 8, id, sub);
+            text_data(c, ctx, row.x() + ID_W + 4, row.y(), list_w() - ID_W - KIND_W - 8, name, fg);
+            right_text(c, ctx, row.right() - 4, row.y(), midi_port_kind(id), sub);
+        }
+        let shown = ports.len().saturating_sub(self.scroll[PG]).min(vis);
+        for x in [ID_W, list_w() - KIND_W] {
+            vsep_rows(c, p, LIST_X + x, 1, shown);
+        }
+        scrollbar(c, ctx, ports.len(), vis, self.scroll[PG]);
+    }
+}
+
+/// ALSA sequencer clients below 128 are kernel drivers (a USB MIDI device), the others programs.
+pub fn midi_port_kind(id: &str) -> &'static str {
+    match id.split(':').next().and_then(|c| c.parse::<u32>().ok()) {
+        Some(c) if c < 128 => "Device",
+        Some(_) => "Software",
+        None => "",
+    }
+}
+
 fn is_black(n: u8) -> bool {
     matches!(n % 12, 1 | 3 | 6 | 8 | 10)
 }
@@ -2858,11 +3001,19 @@ impl LauncherApp for Interceptor {
     }
 
     fn title(&self) -> String {
-        self.side.title().into()
+        // An open tool is named alone, as a window names its folder ("Interceptor: Wireless" would
+        // not fit the menu strip).
+        match self.grp() {
+            Some(g) if self.side.groups().len() > 1 => tool_name(self.side, g.name),
+            _ => self.side.title().into(),
+        }
     }
 
     fn help(&self) -> Vec<(String, String)> {
         let k = |a: &str, b: &str| (a.to_string(), b.to_string());
+        if self.group.is_none() {
+            return vec![k("Left / Right", "Choose a tool"), k("Return", "Open the tool"), k("Esc", "Quit")];
+        }
         let mut v = vec![k("Space", "Pause / resume"), k("M", "Mask addresses"), k("Backspace", "Clear the page"), k("Up / Down", "Choose a row")];
         v.extend(match self.page {
             PAGE_ETH => vec![k("Return", "Next interface")],
@@ -2881,10 +3032,17 @@ impl LauncherApp for Interceptor {
             PAGE_W1 => vec![k("Return", "Read again")],
             _ => vec![],
         });
+        if self.side.groups().len() > 1 {
+            v.push(k("Esc", "Back to the tools"));
+        }
         v
     }
 
     fn menu(&self) -> Vec<MenuItem> {
+        if self.group.is_none() {
+            const OPEN: [&str; 4] = ["open:0", "open:1", "open:2", "open:3"];
+            return self.side.groups().iter().zip(OPEN).filter(|(g, _)| !g.pages.is_empty()).map(|(g, id)| MenuItem::new(id, tool_name(self.side, g.name))).collect();
+        }
         // The page's own items first, then the ones every page has.
         let mut v = match self.page {
             PAGE_OSC => vec![MenuItem::new("view", "OSC: log / table"), MenuItem::new("port", "OSC: next port")],
@@ -2908,10 +3066,16 @@ impl LauncherApp for Interceptor {
             MenuItem::new("clear", "Clear page"),
             MenuItem::new("next", "Next page"),
         ]);
+        if self.side.groups().len() > 1 {
+            v.push(MenuItem::new("home", "Back to the tools (Esc)"));
+        }
         v
     }
 
     fn context_menu(&mut self, x: i32, y: i32, _ctx: &Ctx) -> Option<Vec<MenuItem>> {
+        if self.group.is_none() {
+            return None;
+        }
         if self.page == PAGE_DEV {
             let rect = dev_tree_rect();
             let paused = self.paused;
@@ -2947,7 +3111,12 @@ impl LauncherApp for Interceptor {
     }
 
     fn menu_action(&mut self, id: &str, ctx: &Ctx) -> AppAction {
+        if let Some(g) = id.strip_prefix("open:").and_then(|g| g.parse().ok()) {
+            self.open_group(g);
+            return AppAction::None;
+        }
         match id {
+            "home" => self.go_home(),
             "pause" => self.paused = !self.paused,
             "clear" => self.clear(),
             "next" => self.step_tab(1),
@@ -3000,6 +3169,9 @@ impl LauncherApp for Interceptor {
     }
 
     fn text(&mut self, text: &str, _ctx: &Ctx) -> AppAction {
+        if self.group.is_none() {
+            return AppAction::None;
+        }
         if self.page == PAGE_LAN {
             self.lan_text(text);
         }
@@ -3010,6 +3182,9 @@ impl LauncherApp for Interceptor {
     }
 
     fn key(&mut self, key: Keycode, mods: Mod, _repeat: bool, ctx: &Ctx) -> AppAction {
+        if self.group.is_none() {
+            return self.home_key(key, mods);
+        }
         let p = self.page;
         if matches!(arrow_alias(key), Keycode::Return | Keycode::KpEnter) {
             if let Some((pkg, why)) = self.ports.missing_package(p) {
@@ -3037,6 +3212,7 @@ impl LauncherApp for Interceptor {
             }
         }
         match arrow_alias(key) {
+            Keycode::Escape if self.side.groups().len() > 1 => self.go_home(),
             Keycode::Escape => return AppAction::Quit,
             // Tab / Shift+Tab: next / previous tab (Left / Right do the same).
             Keycode::Tab if mods.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD) => self.step_tab(-1),
@@ -3106,17 +3282,20 @@ impl LauncherApp for Interceptor {
     }
 
     fn pointer(&mut self, ev: PointerEvent, ctx: &Ctx) -> AppAction {
+        if self.group.is_none() {
+            return self.home_pointer(ev);
+        }
         // Tabs: a click on a tab switches to it.
         if let PointerEvent::Down { x, y, button: 0, .. } = ev {
             if self.ports.missing_package(self.page).is_some() && contains_pt(Self::install_button_rect(), x, y) {
                 let (pkg, why) = self.ports.missing_package(self.page).unwrap();
                 return AppAction::Install(crate::launcher::installer::InstallReq::apt(&[pkg], why));
             }
-            if let Some(h) = tabs_strip(self.side, self.pos(), self.tab_first).hit(x, y, ctx.tm) {
+            if let Some(h) = tabs_strip(self.tab_labels(), self.pos(), self.tab_first).hit(x, y, ctx.tm) {
                 self.sb_drag = false;
                 match h {
                     widgets::FolderHit::Tab(i) => {
-                        if let Some(&to) = self.side.pages().get(i) {
+                        if let Some(&to) = self.tab_pages().get(i) {
                             self.set_page(to);
                         }
                     }
@@ -3186,7 +3365,9 @@ impl LauncherApp for Interceptor {
     fn tick(&mut self, ctx: &Ctx) -> bool {
         let now = Instant::now();
         let mut dirty = false;
-        if self.page == PAGE_DEV {
+        // The top screen shows no page: no page worker, port or lookup runs for it.
+        let open = self.group.is_some();
+        if open && self.page == PAGE_DEV {
             if let Some(dv) = self.dev.as_mut() {
                 dv.fit();
                 if dv.last_marquee.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(300)) {
@@ -3198,15 +3379,19 @@ impl LauncherApp for Interceptor {
             }
         }
         self.ensure_worker();
-        self.lan_ensure(ctx);
+        if open {
+            self.lan_ensure(ctx);
+        }
         if self.lan.swept.is_some() {
             self.lan_after_sweep(ctx);
             dirty = true;
         }
         let known = self.ping.net_known;
-        self.ensure_net(ctx);
+        if open {
+            self.ensure_net(ctx);
+        }
         dirty |= known != self.ping.net_known;
-        dirty |= self.ports.tick(self.page, self.paused, ctx);
+        dirty |= self.ports.tick(if open { self.page } else { usize::MAX }, self.paused, ctx);
         if self.ports.restart {
             self.ports.restart = false;
             self.last_page_started = None;
@@ -3291,11 +3476,15 @@ impl LauncherApp for Interceptor {
             sel_bg: tm.get_color("select_bg"),
             sel_fg: tm.get_color("select_fg"),
         };
+        ui::fill_rect(c, chrome::app_rect(), p.bg);
+        if self.group.is_none() {
+            self.draw_home(c, ctx, &p);
+            return;
+        }
         if self.page == PAGE_DEV {
             self.ensure_dev();
         }
         self.sync_cursor();
-        ui::fill_rect(c, chrome::app_rect(), p.bg);
         self.draw_tabs(c, ctx, &p);
         match self.page {
             PAGE_ETH => self.draw_eth(c, ctx, &p),
@@ -3305,6 +3494,7 @@ impl LauncherApp for Interceptor {
             PAGE_IR => self.draw_ir(c, ctx, &p),
             PAGE_DEV => self.draw_dev(c, ctx, &p),
             PAGE_MIDI => self.draw_midi(c, ctx, &p),
+            PAGE_MIDI_PORTS => self.draw_midi_ports(c, ctx, &p),
             PAGE_USB => self.draw_usb(c, ctx, &p),
             PAGE_WIFI if self.wifi_chan => self.draw_wifi_channels(c, ctx, &p),
             PAGE_WIFI => self.draw_wifi(c, ctx, &p),
@@ -3560,36 +3750,131 @@ mod tests {
     }
 
     #[test]
-    fn the_two_sides_split_every_page_once() {
-        let mut all: Vec<usize> = Side::Wireless.pages().iter().chain(Side::Hardware.pages()).copied().collect();
+    fn the_three_sides_split_every_page_once() {
+        let sides = [Side::Wireless, Side::Hardware, Side::Midi];
+        let mut all: Vec<usize> = sides.iter().flat_map(|s| s.groups()).flat_map(|g| g.pages.iter().copied()).collect();
         all.sort();
         assert_eq!(all, (0..NP).collect::<Vec<_>>());
-        for side in [Side::Wireless, Side::Hardware] {
-            assert_eq!(side.pages().len(), side.labels().len());
-            for (i, &p) in side.pages().iter().enumerate() {
-                assert_eq!(side.labels()[i], TABS[p], "{side:?} tab {i} names its page");
+        for side in sides {
+            assert_eq!(side.groups().len(), 4, "{side:?}: four tools on the top screen");
+            for g in side.groups() {
+                assert_eq!(g.pages.len(), g.labels.len(), "{side:?} / {}", g.name);
+                assert!(g.pages.len() <= widgets::MAX_TABS);
+                for (i, &p) in g.pages.iter().enumerate() {
+                    assert_eq!(g.labels[i], TABS[p], "{side:?} / {} tab {i} names its page", g.name);
+                }
+                // A tool without pages says why; one with pages lists them instead.
+                assert_eq!(g.pages.is_empty(), !g.note.is_empty(), "{side:?} / {}", g.name);
+                if !g.note.is_empty() {
+                    assert!(i18n::has_ja(g.note), "{:?} has no Japanese entry", g.note);
+                }
+                assert!(i18n::has_ja(&format!("{}: {}", side.title(), g.name)), "{side:?} / {} has no Japanese name", g.name);
             }
         }
     }
 
+    fn with_ctx<R>(f: impl FnOnce(&Ctx) -> R) -> R {
+        let fs = crate::font::FontSystem::new();
+        let tm = crate::theme::ThemeManager::new(crate::theme::Theme::load_from_yaml("assets/themes/theme-paper.yaml").unwrap());
+        let sys = crate::system::mock::MockBackend::new();
+        f(&Ctx { fs: &fs, tm: &tm, sys: &sys, now: chrono::Local::now() })
+    }
+
+    fn press(a: &mut Interceptor, key: Keycode) -> AppAction {
+        with_ctx(|ctx| a.key(key, Mod::NOMOD, false, ctx))
+    }
+
     #[test]
-    fn a_side_cycles_only_its_own_tabs() {
+    fn the_top_screen_opens_a_tool_and_esc_comes_back() {
         let mut w = Interceptor::with_side(true, Side::Wireless);
-        let mut h = Interceptor::with_side(true, Side::Hardware);
-        assert_eq!((w.title().as_str(), h.title().as_str()), ("Interceptor", "Devices"));
-        assert_eq!((w.page, h.page), (PAGE_ETH, PAGE_DEV));
-        for _ in 0..Side::Wireless.pages().len() {
-            assert!(Side::Wireless.pages().contains(&w.page));
-            w.step_tab(1);
+        assert_eq!((w.group, w.title().as_str()), (None, "Interceptor"), "starts on the top screen");
+        assert!(w.tab_pages().is_empty());
+        assert!(matches!(press(&mut w, Keycode::Return), AppAction::None));
+        assert_eq!((w.group, w.page, w.title().as_str()), (Some(0), PAGE_ETH, "Network"));
+        // Tabs cycle inside the tool only.
+        for _ in 0..4 {
+            assert!(WIRELESS_GROUPS[0].pages.contains(&w.page));
+            press(&mut w, Keycode::Tab);
         }
         assert_eq!(w.page, PAGE_ETH);
-        h.step_tab(-1);
-        assert_eq!(h.page, PAGE_MIDI);
-        // A page of the other side is not reachable.
-        h.set_page(PAGE_WIFI);
-        assert_eq!(h.page, PAGE_MIDI);
+        w.step_tab(2);
+        assert_eq!(w.page, PAGE_PING);
+        // Esc: back to the top screen with the tool still chosen; it opens again on the last page.
+        assert!(matches!(press(&mut w, Keycode::Escape), AppAction::None));
+        assert_eq!((w.group, w.home_cur), (None, 0));
+        assert!(w.worker.is_none() && w.last_page_started.is_none());
+        press(&mut w, Keycode::Return);
+        assert_eq!(w.page, PAGE_PING);
+        press(&mut w, Keycode::Escape);
+        // Left / Right stop at the ends, Tab wraps.
+        press(&mut w, Keycode::Left);
+        assert_eq!(w.home_cur, 0);
+        for _ in 0..5 {
+            press(&mut w, Keycode::Right);
+        }
+        assert_eq!(w.home_cur, 3);
+        // Capture is not built: Return keeps the top screen and the menu does not offer it.
+        press(&mut w, Keycode::Return);
+        assert_eq!(w.group, None);
+        assert_eq!(w.menu().iter().map(|m| m.id).collect::<Vec<_>>(), ["open:0", "open:1", "open:2"]);
+        press(&mut w, Keycode::Tab);
+        assert_eq!(w.home_cur, 0);
+        assert!(matches!(press(&mut w, Keycode::Escape), AppAction::Quit), "Esc on the top screen quits");
+        // A page of another app is not reachable; one of another tool opens that tool.
         w.set_page(PAGE_USB);
-        assert_eq!(w.page, PAGE_ETH);
+        assert_eq!(w.group, None);
+        w.set_page(PAGE_BLE);
+        assert_eq!((w.group, w.page, w.home_cur), (Some(1), PAGE_BLE, 1));
+        assert_eq!(w.menu().last().unwrap().id, "home");
+        with_ctx(|ctx| w.menu_action("home", ctx));
+        assert_eq!(w.group, None);
+        with_ctx(|ctx| w.menu_action("open:2", ctx));
+        assert_eq!((w.group, w.page), (Some(2), PAGE_OSC));
+    }
+
+    #[test]
+    fn devices_and_midi_have_their_own_tools() {
+        let mut h = Interceptor::with_side(true, Side::Hardware);
+        assert_eq!(h.title(), "Devices");
+        press(&mut h, Keycode::Return);
+        assert_eq!((h.page, h.title().as_str()), (PAGE_DEV, "Devices"));
+        h.set_page(PAGE_MIDI);
+        assert_eq!(h.page, PAGE_DEV, "MIDI moved to its own app");
+        h.set_page(PAGE_GROVE);
+        assert_eq!(h.title(), "Ports");
+        let mut m = Interceptor::with_side(true, Side::Midi);
+        assert_eq!(m.title(), "MIDI");
+        press(&mut m, Keycode::Return);
+        assert_eq!((m.page, m.title().as_str()), (PAGE_MIDI, "Listen"));
+        press(&mut m, Keycode::Escape);
+        press(&mut m, Keycode::Right);
+        press(&mut m, Keycode::Return);
+        assert_eq!(m.group, None, "Play is not built");
+        press(&mut m, Keycode::Right);
+        press(&mut m, Keycode::Return);
+        assert_eq!((m.page, m.title().as_str()), (PAGE_MIDI_PORTS, "Connect"));
+        // Connect lists the ports Listen reads (mock: two), as a list with a cursor.
+        assert_eq!(m.dims().0, 2);
+        m.move_cursor(5);
+        assert_eq!(m.cur[PAGE_MIDI_PORTS], 1);
+    }
+
+    #[test]
+    fn midi_ports_are_devices_or_software() {
+        assert_eq!(midi_port_kind("20:0"), "Device");
+        assert_eq!(midi_port_kind("128:0"), "Software");
+        assert_eq!(midi_port_kind("?"), "");
+    }
+
+    #[test]
+    fn top_screen_help_is_translated() {
+        for side in [Side::Wireless, Side::Hardware, Side::Midi] {
+            let mut a = Interceptor::with_side(true, side);
+            crate::launcher::help::check_app_rows(side.title(), &a.help());
+            press(&mut a, Keycode::Return);
+            assert_eq!(a.help().last().unwrap(), &("Esc".to_string(), "Back to the tools".to_string()));
+        }
+        assert!(i18n::has_ja("Back to the tools (Esc)"));
     }
 
     #[test]
@@ -3841,7 +4126,7 @@ mod tests {
                 let ink = Color::from_rgb565(tm.get_color("foreground").to_rgb565());
                 let ink3 = (ink.r, ink.g, ink.b);
                 let sb = Color::from_rgb565(tm.get_color("select_bg").to_rgb565());
-                let strip = tabs_strip(app.side, app.pos(), app.tab_first);
+                let strip = tabs_strip(app.tab_labels(), app.pos(), app.tab_first);
                 let act = (0..w as i32).find(|&x| strip.hit(x, 30, &tm) == Some(widgets::FolderHit::Tab(page))).expect("active tab shown") as usize;
                 let idle = (0..w as i32).find(|&x| matches!(strip.hit(x, 30, &tm), Some(widgets::FolderHit::Tab(i)) if i != page)).unwrap() as usize;
                 if !table {
@@ -3902,13 +4187,13 @@ mod mouse_tests {
             for i in 1..NP {
                 a.pointer(down(next_x, grid::BAR_H + 10, 1), ctx);
                 assert_eq!(a.page, i);
-                let s = tabs_strip(a.side, a.pos(), a.tab_first);
+                let s = tabs_strip(a.tab_labels(), a.pos(), a.tab_first);
                 assert!((0..320).any(|x| s.hit(x, grid::BAR_H + 10, ctx.tm) == Some(widgets::FolderHit::Tab(i))), "page {i} is in view");
             }
             // The left arrow goes back; a click on a shown tab switches to it.
             a.pointer(down(4 + 3, grid::BAR_H + 10, 1), ctx);
             assert_eq!(a.page, NP - 2);
-            let s = tabs_strip(a.side, a.pos(), a.tab_first);
+            let s = tabs_strip(a.tab_labels(), a.pos(), a.tab_first);
             let x = (0..320).find(|&x| s.hit(x, grid::BAR_H + 10, ctx.tm) == Some(widgets::FolderHit::Tab(NP - 1))).unwrap();
             a.pointer(down(x, grid::BAR_H + 10, 1), ctx);
             assert_eq!(a.page, NP - 1);
