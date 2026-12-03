@@ -1003,7 +1003,7 @@ impl LauncherApp for Paint {
             k("L / R / Q / O", "Line / rectangle / rounded / ellipse"),
             k("F / T / M / H", "Bucket / text / select / hand"),
             k("G", "Pattern"),
-            k("[ / ]", "Brush size"),
+            k("J / K", "Brush size"),
             k("1 / 2 / 4", "Zoom 1x / 2x / 4x"),
             k("Ctrl+Z / Ctrl+Y", "Undo / redo"),
         ]
@@ -1150,8 +1150,8 @@ impl LauncherApp for Paint {
                 Keycode::G => self.popup = Some(self.pattern.0 as usize),
                 Keycode::V => self.filled = !self.filled,
                 Keycode::X => self.paper_pen = !self.paper_pen,
-                Keycode::LeftBracket => self.size_i = (self.size_i + SIZES.len() - 1) % SIZES.len(),
-                Keycode::RightBracket => self.size_i = (self.size_i + 1) % SIZES.len(),
+                Keycode::J | Keycode::LeftBracket => self.size_i = (self.size_i + SIZES.len() - 1) % SIZES.len(),
+                Keycode::K | Keycode::RightBracket => self.size_i = (self.size_i + 1) % SIZES.len(),
                 Keycode::Num1 => self.set_zoom(1),
                 Keycode::Num2 => self.set_zoom(2),
                 Keycode::Num4 => self.set_zoom(4),
@@ -1941,5 +1941,19 @@ mod tests {
     #[test]
     fn help_rows_are_filled_in() {
         crate::launcher::help::check_app_rows("Paint", &Paint::new(std::env::temp_dir()).help());
+    }
+
+    #[test]
+    fn j_and_k_change_the_brush_size_but_not_while_typing() {
+        run(|p, ctx| {
+            let i = p.size_i;
+            key(p, ctx, Keycode::K);
+            assert_eq!(p.size_i, (i + 1) % SIZES.len());
+            key(p, ctx, Keycode::J);
+            assert_eq!(p.size_i, i);
+            p.text = Some(TextEdit { x: 0, y: 0, buf: String::new(), base: p.bm.clone(), dirty: false });
+            key(p, ctx, Keycode::K);
+            assert_eq!(p.size_i, i, "text mode swallows the key");
+        });
     }
 }

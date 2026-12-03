@@ -161,13 +161,19 @@ fn link_list(items: &[Entry]) -> String {
 }
 
 pub fn home_html(bookmarks: &NamedList) -> String {
-    let mut s = String::from("<title>Harbour Browser</title><h2>Harbour Browser</h2><form action=\"https://lite.duckduckgo.com/lite/\" method=\"get\"><input type=\"text\" name=\"q\" size=\"28\"> <input type=\"submit\" value=\"Search\"></form><h3>Bookmarks</h3>");
+    // Harbour's own page: in the user's language (pages from the web stay as they are).
+    let t = |s: &str| load::escape(&crate::launcher::i18n::tr_s(s));
+    let mut s = format!(
+        "<title>Harbour Browser</title><h2>Harbour Browser</h2><form action=\"https://lite.duckduckgo.com/lite/\" method=\"get\"><input type=\"text\" name=\"q\" size=\"28\"> <input type=\"submit\" value=\"{}\"></form><h3>{}</h3>",
+        t("Search"),
+        t("Bookmarks")
+    );
     if bookmarks.entries.is_empty() {
-        s.push_str("<p>No bookmarks yet. Menu (Alt) &gt; Add bookmark.</p>");
+        s.push_str(&format!("<p>{}</p><p>{}</p>", t("No bookmarks yet."), t("Add one from the menu (Alt): Add bookmark.")));
     } else {
         s.push_str(&link_list(&bookmarks.entries[..bookmarks.len().min(12)]));
     }
-    s.push_str("<p><a href=\"about:history\">History</a> | <a href=\"about:bookmarks\">All bookmarks</a> | <a href=\"about:help\">Help</a></p>");
+    s.push_str(&format!("<p><a href=\"about:history\">{}</a> | <a href=\"about:bookmarks\">{}</a> | <a href=\"about:help\">{}</a></p>", t("History"), t("All bookmarks"), t("Help")));
     s
 }
 
@@ -314,6 +320,9 @@ pub struct Browser {
     show_bar: bool,
     sb_drag: bool,
     sb_active: Option<SbPart>,
+    /// A busy indicator was drawn last frame (so `tick` keeps it turning), and its step.
+    drew_busy: bool,
+    busy_step: u32,
     lynx: Option<PathBuf>,
     refreshes: u8,
     dirty: bool,
@@ -385,6 +394,8 @@ impl Browser {
             show_bar: false,
             sb_drag: false,
             sb_active: None,
+            drew_busy: false,
+            busy_step: 0,
             lynx: find_lynx(&|p| p.is_file()),
             refreshes: 0,
             dirty: true,
@@ -1361,6 +1372,9 @@ impl LauncherApp for Browser {
             self.navigate(self.first.clone(), None, Mode::Push, ctx);
         }
         let mut changed = std::mem::take(&mut self.dirty);
+        if self.drew_busy {
+            changed |= widgets::busy_tick(&mut self.busy_step);
+        }
         if let Some(l) = &self.loading {
             self.frame = self.frame.wrapping_add(1);
             changed = true;
@@ -1419,6 +1433,7 @@ impl LauncherApp for Browser {
             self.started = true;
             self.navigate(self.first.clone(), None, Mode::Push, ctx);
         }
+        self.drew_busy = false;
         let (tm, fs) = (ctx.tm, ctx.fs);
         let ink = tm.get_color("foreground");
         let paper = tm.get_color("widget_face_active");
@@ -1455,7 +1470,10 @@ impl LauncherApp for Browser {
                     draw_runs(c, runs, ox, oy, &tone::theme_ramp(tm));
                 }
                 Some(Err(e)) => fs.draw_text(c, view.x() + 6, view.y() + 6, &chrome::fit_text(fs, &i18n::tr_s(&format!("Cannot show picture: {e}")), view_w() - 12), faint),
-                None => fs.draw_text(c, view.x() + 6, view.y() + 6, i18n::tr("Loading picture..."), faint),
+                None => {
+                    widgets::draw_spinner(c, view.x() + view_w() / 2, view.y() + self.vh() / 2, 20, widgets::busy_phase(), ink, faint);
+                    self.drew_busy = true;
+                }
             }
         } else if let Some(p) = &self.page {
             c.set_clip_rect(view);
@@ -1558,7 +1576,8 @@ impl LauncherApp for Browser {
             }
             ScrollBar::new(self.sb_r(), p.height as usize + 4, self.vh() as usize, self.scroll as usize).draw(c, tm, self.sb_active);
         } else {
-            fs.draw_text(c, view.x() + 6, view.y() + 6, i18n::tr("Loading..."), faint);
+            widgets::draw_spinner(c, view.x() + view_w() / 2, view.y() + self.vh() / 2, 20, widgets::busy_phase(), ink, faint);
+            self.drew_busy = true;
         }
 
         // ---- loading gauge over the page's top edge while the toolbar (and its Stop button) is hidden:

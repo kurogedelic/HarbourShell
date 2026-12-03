@@ -19,3 +19,7 @@ demo/out/
 server/harbourtalk/.dev.vars
 server/harbourtalk/.wrangler/
 server/harbourtalk/node_modules/
+
+# Python caches.
+__pycache__/
+*.pyc

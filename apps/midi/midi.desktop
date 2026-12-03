@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=MIDI
+Name[ja]=MIDI
+Exec=harbour:midi
+Icon=icon.png
+Terminal=false
+Type=Application

@@ -1,0 +1,31 @@
+name: A remote to add
+description: Harbour does not name the buttons of a remote you have.
+labels: [data, ir]
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Maker and model
+      description: The maker, and the model printed on the remote (or on the device it works).
+    validations:
+      required: true
+  - type: textarea
+    id: csv
+    attributes:
+      label: Saved list
+      description: Interceptor > Wireless > IR, press each button once, then S. Attach the CSV from Documents, or paste it.
+    validations:
+      required: true
+  - type: textarea
+    id: buttons
+    attributes:
+      label: Which button is which row
+      placeholder: "1 Power\n2 Volume up\n..."
+    validations:
+      required: true
+  - type: checkboxes
+    id: upstream
+    attributes:
+      label: Flipper-IRDB
+      options:
+        - label: Please send these codes to Flipper-IRDB too (CC0).

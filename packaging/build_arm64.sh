@@ -1,9 +1,9 @@
 #!/bin/sh
 # Build harbour-shell for the Cardputer Zero (Debian 13 trixie, aarch64) inside Docker.
 # colima does not mount this volume, so the source goes in through stdin and the
-# binaries come back through stdout.   Usage: ./tools_build_arm64.sh  -> dist/arm64/{harbour-shell,harbour_probe}
+# binaries come back through stdout.   Usage: packaging/build_arm64.sh  -> dist/arm64/{harbour-shell,harbour_probe}
 set -eu
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 mkdir -p dist/arm64
 PARENT=$(cd .. && pwd)
 HERE=$(basename "$(pwd)")

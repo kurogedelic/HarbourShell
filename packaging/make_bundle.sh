@@ -1,7 +1,7 @@
 #!/bin/sh
 # Assemble dist/bundle (what install_user.sh installs) from dist/arm64/harbour-shell.
 set -eu
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 B=dist/bundle
 rm -rf "$B"; mkdir -p "$B/bin"
 cp dist/arm64/harbour-shell "$B/bin/"

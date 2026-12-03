@@ -166,6 +166,9 @@ impl LinuxBackend {
     }
 }
 
+/// The user unit the GitHub package installs.
+const PACKAGED_UNIT: &str = "/usr/lib/systemd/user/harbour-shell.service";
+
 impl Backend for LinuxBackend {
     fn battery(&self) -> Battery {
         let Some(dir) = self.first_dir("sys/class/power_supply", "capacity") else {
@@ -229,6 +232,7 @@ impl Backend for LinuxBackend {
                     .filter(|s| !s.is_empty());
                 st.dns = run("nmcli", &["-g", "IP4.DNS", "dev", "show", &f[0]], SHORT).map(|s| parse::dns_list(&s)).unwrap_or_default();
                 st.gateway = run("nmcli", &["-g", "IP4.GATEWAY", "dev", "show", &f[0]], SHORT).ok().and_then(|s| parse::gateway(&s));
+                st.powersave = run("nmcli", &["-g", "802-11-wireless.powersave", "con", "show", &f[3]], SHORT).ok().and_then(|s| parse::powersave(&s));
                 st.signal = run("nmcli", &["-t", "-f", "IN-USE,SIGNAL", "dev", "wifi", "list"], SHORT)
                     .ok()
                     .and_then(|s| {
@@ -273,6 +277,24 @@ impl Backend for LinuxBackend {
             let b = if bt { self.bt_set_power(true) } else { Ok(()) };
             r.and(b)
         }
+    }
+
+    fn set_wifi_powersave(&self, on: bool) -> R<()> {
+        let v = if on { "3" } else { "2" };
+        let saved = run("nmcli", &["-t", "-f", "NAME,TYPE", "con", "show"], SHORT).map(|s| parse::saved_wifi_names(&s))?;
+        if saved.is_empty() {
+            return Err("No saved Wi-Fi network".into());
+        }
+        for name in &saved {
+            run("nmcli", &["con", "modify", "id", name, "802-11-wireless.powersave", v], SHORT)?;
+        }
+        // The network in use takes it when it connects again (NetworkManager refuses to reapply
+        // this setting on a live connection): a few seconds offline.
+        let devs = run("nmcli", &["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "dev"], SHORT).unwrap_or_default();
+        if let Some(f) = devs.lines().map(parse::split_terse).find(|f| f.len() >= 4 && f[1] == "wifi" && f[2] == "connected") {
+            run("nmcli", &["con", "up", "id", &f[3]], Duration::from_secs(40))?;
+        }
+        Ok(())
     }
 
     fn wifi_scan(&self) -> R<Vec<Ap>> {
@@ -504,7 +526,60 @@ impl Backend for LinuxBackend {
             .map_err(|_| "not permitted (needs a privileged helper)".to_string())
     }
 
+    fn harbour_at_boot(&self) -> Option<bool> {
+        let unit = super::bootunit::harbour_unit(Path::new(PACKAGED_UNIT).exists());
+        let out = Command::new("systemctl").args(["--user", "is-enabled", unit]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).trim() == "enabled")
+    }
+
+    fn set_harbour_at_boot(&self, on: bool) -> R<()> {
+        use super::bootunit::{self, OWN};
+        let packaged = Path::new(PACKAGED_UNIT).exists();
+        let unit = bootunit::harbour_unit(packaged);
+        let file = bootunit::user_unit_dir().map(|d| d.join(OWN));
+        let mut wrote_own = false;
+        if !packaged {
+            let f = file.clone().ok_or("No home folder")?;
+            if on {
+                // A harbour.service someone else wrote is left alone.
+                if let Ok(t) = std::fs::read_to_string(&f) {
+                    if !bootunit::is_own(&t) {
+                        return Err(format!("{} exists and is not Harbour's", f.display()));
+                    }
+                }
+                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                let root = std::env::current_dir().map_err(|e| e.to_string())?;
+                if let Some(d) = f.parent() {
+                    std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(&f, bootunit::unit_text(&exe, &root)).map_err(|e| e.to_string())?;
+                wrote_own = true;
+            } else {
+                wrote_own = std::fs::read_to_string(&f).map(|t| bootunit::is_own(&t)).unwrap_or(false);
+            }
+        }
+        let run = |args: &[String]| -> R<()> {
+            let ok = Command::new("systemctl").arg("--user").args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map_err(|e| e.to_string())?.success();
+            if ok { Ok(()) } else { Err(format!("systemctl --user {} failed", args.join(" "))) }
+        };
+        for cmd in bootunit::plan(on, unit, wrote_own) {
+            // Off: Harbour's own file goes once its unit is disabled, before the reload.
+            if !on && wrote_own && cmd[0] == "daemon-reload" {
+                if let Some(f) = &file {
+                    let _ = std::fs::remove_file(f);
+                }
+            }
+            run(&cmd)?;
+        }
+        Ok(())
+    }
+
     fn switch_to_official_launcher(&self) -> R<()> {
+        // App mode: the official launcher is waiting underneath; going back is quitting.
+        if crate::rt::app_mode() {
+            crate::rt::request_quit();
+            return Ok(());
+        }
         // harbour-shell.service declares Conflicts=APPLaunch.service, so
         // starting the official unit stops Harbour.
         use std::os::unix::process::CommandExt;

@@ -275,6 +275,9 @@ pub struct Tabs<'a> {
     /// The colour of the page right under a folder strip, when it is not `home_bg` (Infoscope's
     /// face). The strip's rule then takes a tone that stands out from it (see `rule_ink`).
     pub page: Option<Color>,
+    /// The keys are on the strip (choosing a tab), not in the page: the active tab is drawn
+    /// solid, so where the cursor is reads at a glance.
+    pub focused: bool,
 }
 
 /// The colour of a folder strip's rule over a page of colour `page`: the ink, unless the ink is
@@ -313,8 +316,13 @@ fn chamfered(c: &mut Canvas, x: i32, top: i32, w: i32, bottom: i32, ink: Color, 
 pub const FOLDER_TABS_H: i32 = 20;
 pub const FOLDER_BODY_Y: i32 = grid::BAR_H + FOLDER_TABS_H;
 const FOLDER_X: i32 = grid::MARGIN;
+/// How far below the strip's top a folder tab starts (2 px clear of the status bar).
+const FOLDER_TAB_TOP: i32 = 2;
 /// The narrowest folder tab (Interceptor's seven tabs), so screens with short labels still match.
 pub const FOLDER_MIN_TAB_W: i32 = 44;
+/// Snug folder tabs (`Tabs::folder_snug`): padding added to `folder_need`, and the narrowest.
+const FOLDER_SNUG_PAD: i32 = 8;
+const FOLDER_SNUG_MIN: i32 = 40;
 
 /// A folder tab width that fits the widest of `labels` (in the face the strip draws them with)
 /// with room on both sides of the chamfered corners, at least `FOLDER_MIN_TAB_W`, and never wider
@@ -354,7 +362,7 @@ pub fn folder_strip_text_y() -> i32 {
 
 /// Text origin of an idle folder tab's label in a strip from `top` whose rule is the row `last`.
 fn folder_idle_text_y(top: i32, last: i32) -> i32 {
-    text_origin(top + 5, last - (top + 5)) + 2
+    text_origin(top + 5, last - (top + 5)) + 1
 }
 
 /// The room a full-width folder strip offers (margins on both sides).
@@ -377,6 +385,7 @@ impl<'a> Tabs<'a> {
             folder: true,
             widths: None,
             page: None,
+            focused: false,
         }
     }
 
@@ -386,6 +395,20 @@ impl<'a> Tabs<'a> {
         let needs: Vec<i32> = folder_need(fs, labels).collect();
         let mut t = Self::folder_strip(labels, active, folder_tab_w(fs, labels, folder_room()), tm);
         t.widths = folder_widths(&needs, folder_room());
+        t
+    }
+
+    /// Like `folder_fit`, but each tab only as wide as its own label (with even padding), so a
+    /// few tabs of different lengths do not leave short labels floating in wide tabs. Falls back
+    /// to `folder_fit` when the snug tabs would not fit.
+    pub fn folder_snug(fs: &FontSystem, labels: &'a [&'a str], active: usize, tm: &ThemeManager) -> Self {
+        let mut t = Self::folder_fit(fs, labels, active, tm);
+        let needs: Vec<i32> = folder_need(fs, labels).map(|n| (n + FOLDER_SNUG_PAD).max(FOLDER_SNUG_MIN)).collect();
+        if labels.len() <= MAX_TABS && needs.iter().sum::<i32>() <= folder_room() - 1 {
+            let mut w = [0; MAX_TABS];
+            w[..needs.len()].copy_from_slice(&needs);
+            t.widths = Some(w);
+        }
         t
     }
 
@@ -423,11 +446,13 @@ pub struct FolderScroll<'a> {
     /// Room for the strip from `FOLDER_X` (normally `folder_room()`; less leaves a gap at the right).
     pub room: i32,
     pub min_tab_w: i32,
+    /// See [`Tabs::focused`].
+    pub focused: bool,
 }
 
 impl<'a> FolderScroll<'a> {
     pub fn new(labels: &'a [&'a str], active: usize, first: usize, room: i32) -> Self {
-        Self { labels, active, first, room, min_tab_w: FOLDER_MIN_TAB_W }
+        Self { labels, active, first, room, min_tab_w: FOLDER_MIN_TAB_W, focused: false }
     }
 
     fn overflow(&self) -> bool {
@@ -474,6 +499,7 @@ impl<'a> FolderScroll<'a> {
         let active = if (f..end).contains(&self.active) { self.active - f } else { usize::MAX };
         let mut t = Tabs::folder_strip(&self.labels[f..end], active, self.tab_w(), tm);
         t.origin.0 = self.strip_x();
+        t.focused = self.focused;
         t
     }
 
@@ -522,10 +548,10 @@ impl<'a> FolderScroll<'a> {
         let fill = tm.get_color("surface_alt");
         let dim = secondary_ink(tm);
         for (rect, left, more) in [(l, true, more_left), (r, false, more_right)] {
-            chamfered(c, rect.x(), y0 + 4, rect.width() as i32, last - 1, ink, fill);
+            chamfered(c, rect.x(), y0 + FOLDER_TAB_TOP, rect.width() as i32, last - 1, ink, fill);
             // A 4 px wide, 7 px tall solid triangle, centred in the lowered tab.
             let cx = rect.x() + rect.width() as i32 / 2;
-            let cy = y0 + 4 + (last - 1 - (y0 + 4)) / 2 + 1;
+            let cy = y0 + FOLDER_TAB_TOP + (last - 1 - (y0 + FOLDER_TAB_TOP)) / 2 + 1;
             let col = if more { ink } else { dim };
             for i in 0..4 {
                 let x = if left { cx - 2 + i } else { cx + 1 - i };
@@ -578,11 +604,15 @@ impl Tabs<'_> {
             let r = self.tab_rect(i);
             let w = r.width() as i32 + if (i as i32) < n - 1 { 1 } else { 0 };
             let active = i == self.active;
-            let (fill, ink_t) = if active { (sel.bg, sel.fg) } else { (self.idle_fill, self.idle_ink) };
-            chamfered(c, r.x(), y0 + 4, w, last - 1, ink, fill);
-            // Under the stair-stepped corners, 1 px clear of the rule: a 12 px Japanese glyph ends on
-            // y0 + 17 (the rule is y0 + 19); the display face sits 1 px higher so that its
-            // descenders (g, p, y) end there too.
+            let (fill, ink_t) = match (active, self.focused) {
+                (true, true) => (ink, tm.get_color("widget_face_active")),
+                (true, false) => (sel.bg, sel.fg),
+                _ => (self.idle_fill, self.idle_ink),
+            };
+            chamfered(c, r.x(), y0 + FOLDER_TAB_TOP, w, last - 1, ink, fill);
+            // In the middle of the tab: a 12 px Japanese glyph spans y0 + 5 to y0 + 16, 2 px clear
+            // of the tab's top edge (y0 + 2) and of the rule (y0 + 19); the display face sits 1 px
+            // higher so that its descenders (g, p, y) end there too.
             let lift = if self.display && fs.has_display_face(label) { 1 } else { 0 };
             self.label(c, fs, r.x(), r.width() as i32, folder_idle_text_y(y0, last) - lift, label, ink_t);
         }
@@ -723,7 +753,11 @@ pub fn draw_button(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, r: Rect, 
     };
     let label = &i18n::tr_s(label);
     let w = fs.measure_display_text(label);
-    let (tx, ty) = (r.x() + (r.width() as i32 - w) / 2, r.y() + (r.height() as i32 - 13) / 2);
+    // Japanese is drawn in the body face a pixel up (see `draw_display_text`); in an even-height
+    // button that left it touching the top edge with room below, so it rounds down a pixel.
+    let slack = r.height() as i32 - 13;
+    let dy = if label.is_ascii() { slack / 2 } else { (slack + 1) / 2 };
+    let (tx, ty) = (r.x() + (r.width() as i32 - w) / 2, r.y() + dy);
     fs.draw_display_text(c, tx, ty, label, fg);
     if st.disabled {
         dither::gray_out(c, Rect::new(r.x() + 1, r.y() + 1, r.width() - 2, r.height() - 2), surface);
@@ -734,6 +768,22 @@ pub fn draw_button(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, r: Rect, 
 /// (nothing), centred. Same states as [`draw_button`]: pressed inverts, hover tints, disabled greys
 /// the frame and dithers the picture away.
 pub fn draw_icon_button(c: &mut Canvas, tm: &ThemeManager, r: Rect, glyph: &[&str], st: BtnState) {
+    let (gw, gh) = (glyph.first().map(|l| l.len()).unwrap_or(0) as i32, glyph.len() as i32);
+    draw_picture_button(c, tm, r, gw, gh, |x, y| glyph[y as usize].as_bytes()[x as usize] == b'#', st);
+}
+
+/// [`draw_icon_button`] with a hand-drawn PNG for the picture: dark, opaque pixels are ink, light
+/// or transparent ones are nothing, so a black drawing on white or on transparency both work.
+pub fn draw_image_button(c: &mut Canvas, tm: &ThemeManager, r: Rect, img: &dyn crate::gfx::Source, st: BtnState) {
+    draw_picture_button(c, tm, r, img.width() as i32, img.height() as i32, |x, y| is_ink(img.rgba(x, y)), st);
+}
+
+/// A drawing pixel counts as ink when it is mostly opaque and darker than mid grey.
+pub fn is_ink(px: crate::gfx::Color) -> bool {
+    px.a >= 128 && (px.r as u32 * 299 + px.g as u32 * 587 + px.b as u32 * 114) / 1000 < 128
+}
+
+fn draw_picture_button(c: &mut Canvas, tm: &ThemeManager, r: Rect, gw: i32, gh: i32, ink_at: impl Fn(i32, i32) -> bool, st: BtnState) {
     let ink = tm.get_color("foreground");
     let surface = tm.get_color("icon_white");
     let faint = tm.get_color("text_faint");
@@ -754,13 +804,16 @@ pub fn draw_icon_button(c: &mut Canvas, tm: &ThemeManager, r: Rect, glyph: &[&st
     } else {
         ink
     };
-    let (gw, gh) = (glyph.first().map(|l| l.len()).unwrap_or(0) as i32, glyph.len() as i32);
-    let (gx, gy) = (r.x() + (r.width() as i32 - gw) / 2, r.y() + (r.height() as i32 - gh) / 2);
+    // A picture larger than the inside of the button is cut to it (centred), never drawn over the frame.
+    let (iw, ih) = (r.width() as i32 - 2, r.height() as i32 - 2);
+    let (cx, cy) = ((gw - iw).max(0) / 2, (gh - ih).max(0) / 2);
+    let (vw, vh) = (gw.min(iw), gh.min(ih));
+    let (gx, gy) = (r.x() + (r.width() as i32 - vw) / 2, r.y() + (r.height() as i32 - vh) / 2);
     c.set_draw_color(fg);
-    for (dy, row) in glyph.iter().enumerate() {
-        for (dx, b) in row.bytes().enumerate() {
-            if b == b'#' {
-                let _ = c.draw_point((gx + dx as i32, gy + dy as i32));
+    for dy in 0..vh {
+        for dx in 0..vw {
+            if ink_at(cx + dx, cy + dy) {
+                let _ = c.draw_point((gx + dx, gy + dy));
             }
         }
     }
@@ -1185,6 +1238,67 @@ pub fn draw_barber(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, r: Rect, 
             x += 8;
         }
     }
+}
+
+// ------------------------------------------------------------------ busy
+
+/// How long one step of the busy indicators lasts.
+pub const BUSY_STEP: Duration = Duration::from_millis(90);
+
+/// The busy indicators' step now: one clock for every app, so a spinner keeps turning across a
+/// page change and two on screen turn together.
+pub fn busy_phase() -> u32 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let t0 = *START.get_or_init(Instant::now);
+    (t0.elapsed().as_millis() / BUSY_STEP.as_millis()) as u32
+}
+
+/// For an app's `tick` while it shows a busy indicator: true when the step moved since `last`
+/// (then the screen needs drawing again), so it repaints about 11 times a second, not every frame.
+pub fn busy_tick(last: &mut u32) -> bool {
+    let now = busy_phase();
+    std::mem::replace(last, now) != now
+}
+
+/// The round busy indicator: eight dots on a ring; the leading dot is the biggest and the three
+/// after it shrink, so it reads as turning clockwise. `size` is the ring's width (12 small, 20
+/// big); `ink` the dots, `faint` the resting ones.
+pub fn draw_spinner(c: &mut Canvas, cx: i32, cy: i32, size: i32, phase: u32, ink: Color, faint: Color) {
+    let r = (size as f32 - 4.0) / 2.0;
+    let big = if size >= 18 { 4 } else { 3 };
+    let head = (phase % 8) as i32;
+    for i in 0..8 {
+        let a = i as f32 * std::f32::consts::TAU / 8.0 - std::f32::consts::FRAC_PI_2;
+        let (x, y) = (cx + (a.cos() * r).round() as i32, cy + (a.sin() * r).round() as i32);
+        let behind = (head - i).rem_euclid(8);
+        let (d, col) = match behind {
+            0 => (big, ink),
+            1 => (big - 1, ink),
+            2 => (big - 1, faint),
+            _ => (big - 2, faint),
+        };
+        let d = d.max(1);
+        ui::fill_rect(c, Rect::new(x - d / 2, y - d / 2, d as u32, d as u32), col);
+    }
+}
+
+/// The long busy indicator: an outlined track with a solid block gliding from end to end and
+/// back (eased at the ends). Any width; 6 to 10 px high reads best.
+pub fn draw_busy_bar(c: &mut Canvas, r: Rect, phase: u32, ink: Color, track: Color) {
+    ui::fill_rect(c, r, track);
+    ui::draw_rect(c, r, ink);
+    let inner = Rect::new(r.x() + 2, r.y() + 2, r.width().saturating_sub(4), r.height().saturating_sub(4));
+    if inner.width() == 0 || inner.height() == 0 {
+        return;
+    }
+    let bw = (inner.width() as i32 / 3).max(4);
+    let span = inner.width() as i32 - bw;
+    // 24 steps across, 24 back; smooth at the turns.
+    let t = (phase % 48) as f32 / 24.0;
+    let t = if t > 1.0 { 2.0 - t } else { t };
+    let e = t * t * (3.0 - 2.0 * t);
+    let x = inner.x() + (span as f32 * e).round() as i32;
+    ui::fill_rect(c, Rect::new(x, inner.y(), bw as u32, inner.height()), ink);
 }
 
 /// A small horizontal meter (signal strength, levels): surface track, ink outline
@@ -1872,6 +1986,29 @@ mod tree_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_busy_indicators_move_with_the_step() {
+        use crate::gfx::Surface;
+        let (ink, faint) = (Color::RGB(0, 0, 0), Color::RGB(128, 128, 128));
+        let shot = |f: &dyn Fn(&mut Canvas)| {
+            let mut c = Canvas::new(Surface::new(80, 30));
+            c.set_draw_color(Color::RGB(255, 255, 255));
+            c.clear();
+            f(&mut c);
+            c.into_surface().pixels().to_vec()
+        };
+        let a = shot(&|c| draw_busy_bar(c, Rect::new(0, 0, 80, 8), 0, ink, Color::RGB(255, 255, 255)));
+        let b = shot(&|c| draw_busy_bar(c, Rect::new(0, 0, 80, 8), 12, ink, Color::RGB(255, 255, 255)));
+        let back = shot(&|c| draw_busy_bar(c, Rect::new(0, 0, 80, 8), 48, ink, Color::RGB(255, 255, 255)));
+        assert_ne!(a, b, "the block glides");
+        assert_eq!(a, back, "and comes back");
+        let s0 = shot(&|c| draw_spinner(c, 15, 15, 20, 0, ink, faint));
+        let s1 = shot(&|c| draw_spinner(c, 15, 15, 20, 1, ink, faint));
+        let s8 = shot(&|c| draw_spinner(c, 15, 15, 20, 8, ink, faint));
+        assert_ne!(s0, s1, "the head moves on");
+        assert_eq!(s0, s8, "one turn is eight steps");
+    }
+
     use super::{folder_widths, rule_ink, tones, folder_room};
 
     #[test]

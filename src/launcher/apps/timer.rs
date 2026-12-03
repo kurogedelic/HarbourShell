@@ -263,8 +263,8 @@ impl LauncherApp for TimerApp {
             k("Return", "Start / pause"),
             k("L", "Lap (Stopwatch)"),
             k("R", "Reset"),
-            k("Up / Down", "+/- 1 min (Timer, stopped)"),
-            k("Shift + Up / Down", "+/- 10 s"),
+            k("J / K", "-/+ 1 min (Timer, stopped)"),
+            k("Shift + J / K", "-/+ 10 s"),
             k("Click the digits", "+/- (upper / lower half)"),
         ]
     }
@@ -309,8 +309,8 @@ impl LauncherApp for TimerApp {
             Keycode::Escape => return AppAction::Quit,
             // Tab / Shift+Tab (or Left / Right): the other tab, as in every tabbed app.
             Keycode::Left | Keycode::Right | Keycode::Tab => self.mode = if self.mode == Mode::Stopwatch { Mode::Timer } else { Mode::Stopwatch },
-            Keycode::Up => self.adjust(true, fine),
-            Keycode::Down => self.adjust(false, fine),
+            Keycode::Up | Keycode::K => self.adjust(true, fine),
+            Keycode::Down | Keycode::J => self.adjust(false, fine),
             Keycode::Return | Keycode::KpEnter | Keycode::Space => self.toggle(now),
             Keycode::L => self.lap(now),
             Keycode::R | Keycode::Backspace => self.reset(),

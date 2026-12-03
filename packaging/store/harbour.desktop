@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Harbour
+Name[ja]=Harbour
+Comment=A desktop, apps and tools for the Cardputer Zero
+Exec=/usr/bin/harbour --app
+Icon=share/images/harbour.png
+Terminal=false

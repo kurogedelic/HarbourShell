@@ -144,6 +144,8 @@ enum Confirm {
     Reboot,
     Poweroff,
     Official,
+    /// Turn "Open Harbour at startup" on (off needs no question).
+    BootHarbour,
     /// Move app `i`'s `.desktop` file (the user's own folder) to the Trash.
     RemoveApp(usize),
 }
@@ -199,6 +201,8 @@ enum Done {
     Count(R<usize>),
     Power(R<()>),
     Official(R<()>),
+    /// Wi-Fi power saving was set (or not), and the status after it.
+    PowerSave(R<()>, WifiStatus, Option<String>),
 }
 
 struct Pending {
@@ -430,6 +434,11 @@ impl Settings {
         self.note = Some((text.into(), Instant::now()));
     }
 
+    /// A note is showing on the bottom row (the host keeps its key hints away from it).
+    pub fn has_note(&self) -> bool {
+        self.note.is_some()
+    }
+
     // ---- config helpers -------------------------------------------------
 
     fn cfg_int(&self, key: &str, default: i64) -> i64 {
@@ -546,6 +555,15 @@ impl Settings {
             },
             Done::Count(Ok(n)) => self.updates = Some(n),
             Done::Count(Err(e)) => self.note(format!("Update check failed: {}", first_line(&e))),
+            Done::PowerSave(r, w, eth) => {
+                self.wifi = w;
+                self.eth_ip = eth;
+                match r {
+                    Ok(()) if self.wifi.powersave == Some(false) => self.note("Power saving off: steadier Wi-Fi, a little more battery"),
+                    Ok(()) => {}
+                    Err(e) => self.note(first_line(&e)),
+                }
+            }
             Done::Power(Err(e)) => self.note(e),
             Done::Power(Ok(())) => self.note("Working..."),
             Done::Official(Ok(())) => {
@@ -672,6 +690,7 @@ impl Settings {
             Page::Confirm(Confirm::Reboot) => "Restart".into(),
             Page::Confirm(Confirm::Poweroff) => "Power Off".into(),
             Page::Confirm(Confirm::Official) => "Official Launcher".into(),
+            Page::Confirm(Confirm::BootHarbour) => "Open Harbour at startup".into(),
             Page::Confirm(Confirm::RemoveApp(i)) => self.apps.get(*i).map_or_else(|| "Settings: Apps".into(), |a| a.name.clone()),
         }
     }
@@ -744,6 +763,7 @@ impl Settings {
                     row("Screen off", Val::Text(dark_label(dark))),
                     row("Sleep", Val::Text(SLEEP_MODES[self.cfg_int("harbour_sleep_mode", 0).clamp(0, 1) as usize].to_string())),
                     row("Japanese dictionary", Val::Text(if ime_dict_installed() { "Installed" } else { "Not installed" }.into())),
+                    row("Key hints", Val::Text(crate::launcher::keyhints::MODE_NAMES[self.cfg_int("harbour_key_hints", 0).clamp(0, 2) as usize].to_string())),
                 ]
             }
             Page::Theme => vec![
@@ -776,6 +796,7 @@ impl Settings {
                 row("DNS", Val::Text(if self.wifi.dns.is_empty() { "-".into() } else { self.wifi.dns.iter().take(2).cloned().collect::<Vec<_>>().join(", ") })),
                 row("Router", Val::Text(self.wifi.gateway.clone().unwrap_or_else(|| "-".into()))),
                 row("Signal", Val::Text(self.wifi.signal.map(|s| format!("{s}%")).unwrap_or_else(|| "-".into()))),
+                row("Wi-Fi power saving", Val::Toggle(self.wifi.powersave.unwrap_or(true))),
                 row("Ethernet", Val::Text(self.eth_ip.clone().unwrap_or_else(|| "Not connected".into()))),
                 row("Scan Wi-Fi", Val::Arrow),
             ],
@@ -850,6 +871,10 @@ impl Settings {
                         None => row("Harbour Shell", Val::Text(crate::launcher::update::current().to_string())),
                     },
                     row("Check for new versions", Val::Toggle(self.cfg_int("harbour_update_check", 1) == 1)),
+                    match self.sys.harbour_at_boot() {
+                        Some(on) => row("Open Harbour at startup", Val::Toggle(on)),
+                        None => row("Open Harbour at startup", Val::Text("N/A".into())),
+                    },
                     row("Shutdown", Val::None),
                     row("Restart", Val::Arrow),
                     row("Power off", Val::Arrow),
@@ -1122,6 +1147,13 @@ impl Settings {
                     self.spawn("Switching", |sys| Done::Official(sys.switch_to_official_launcher()));
                     return Event::Exit;
                 }
+                Confirm::BootHarbour => {
+                    self.pop();
+                    match self.sys.set_harbour_at_boot(true) {
+                        Ok(()) => self.note("Harbour opens at startup"),
+                        Err(e) => self.note(&e),
+                    }
+                }
                 Confirm::RemoveApp(i) => {
                     let path = self.apps.get(i).and_then(|a| a.desktop.clone());
                     let res = match (path, crate::launcher::fileops::trash_dir()) {
@@ -1161,9 +1193,9 @@ impl Settings {
                 let (p, _) = self.sys.volume().unwrap_or((0, false));
                 self.set_volume_pct((p as i32 + dir * 5).clamp(0, 100) as u8);
             }
-            (Page::Audio, 1 | 2) | (Page::Theme, 1) | (Page::Lock, 3..=5) | (Page::Agent, 0) | (Page::System, 12) => return self.activate(),
+            (Page::Audio, 1 | 2) | (Page::Theme, 1) | (Page::Lock, 3..=5) | (Page::Agent, 0) | (Page::System, 12 | 13) => return self.activate(),
             (Page::Agent, 1) => return self.cycle_agent_provider(dir),
-            (Page::Network, 0 | 1) | (Page::Bluetooth, 0) | (Page::ExtPort, _) => return self.activate(),
+            (Page::Network, 0 | 1 | 7) | (Page::Bluetooth, 0) | (Page::ExtPort, _) => return self.activate(),
             (page, row) => {
                 if let Some(spec) = choice_spec(&page, row) {
                     let i = self.choice_index(&spec) as i32;
@@ -1274,7 +1306,15 @@ impl Settings {
                     Done::Status(sys.wifi_status(), sys.eth_ip(), Some(sys.airplane()))
                 });
             }
-            (Page::Network, 8) => self.push(Page::WifiList),
+            (Page::Network, 7) => {
+                let on = !self.wifi.powersave.unwrap_or(true);
+                self.wifi.powersave = Some(on);
+                self.spawn("Reconnecting", move |sys| {
+                    let r = sys.set_wifi_powersave(on);
+                    Done::PowerSave(r, sys.wifi_status(), sys.eth_ip())
+                });
+            }
+            (Page::Network, 9) => self.push(Page::WifiList),
             (Page::WifiList, _) if self.aps.is_empty() => self.enter_page(),
             (Page::WifiList, i) => {
                 if let Some(ap) = self.aps.get(i).cloned() {
@@ -1328,8 +1368,17 @@ impl Settings {
                     None => self.note("Not available"),
                 }
             }
-            (Page::System, 14) => self.push(Page::Confirm(Confirm::Reboot)),
-            (Page::System, 15) => self.push(Page::Confirm(Confirm::Poweroff)),
+            (Page::System, 15) => self.push(Page::Confirm(Confirm::Reboot)),
+            (Page::System, 16) => self.push(Page::Confirm(Confirm::Poweroff)),
+            // On asks first (the next start is different); off goes back at once.
+            (Page::System, 13) => match self.sys.harbour_at_boot() {
+                Some(false) => self.push(Page::Confirm(Confirm::BootHarbour)),
+                Some(true) => match self.sys.set_harbour_at_boot(false) {
+                    Ok(()) => self.note("The official launcher opens at startup"),
+                    Err(e) => self.note(&e),
+                },
+                None => self.note("Not available"),
+            },
             (Page::System, 11) => match crate::launcher::update::available() {
                 Some(v) => return Event::Install(crate::launcher::installer::InstallReq::harbour(&v)),
                 None => {
@@ -1789,6 +1838,7 @@ fn choice_spec(page: &Page, row: usize) -> Option<ChoiceSpec> {
         (Page::Display, 0) => spec("harbour_lang", index(2), names(&i18n::LANG_NAMES), 0),
         (Page::Display, 2) => spec("dark_time", DARK_TIMES.to_vec(), DARK_TIMES.iter().map(|v| dark_label(*v)).collect(), 30),
         (Page::Display, 3) => spec("harbour_sleep_mode", index(2), names(&SLEEP_MODES), 0),
+        (Page::Display, 5) => spec("harbour_key_hints", index(3), names(&crate::launcher::keyhints::MODE_NAMES), 0),
         (Page::Theme, 0) => spec("harbour_theme", index(THEMES.len()), THEMES.iter().map(|t| t.0.to_string()).collect(), 0),
         (Page::Theme, 2) => spec("harbour_statusbar", index(BAR_STYLES.len()), names(&BAR_STYLES), 0),
         (Page::Lock, 0) => spec("harbour_lock_style", index(LOCK_STYLES.len()), names(&LOCK_STYLES), 0),
@@ -1879,11 +1929,15 @@ fn draw_panel_row(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, r: &Row, i
             reg.push((Rect::new(bx - 2, area.y(), (20 + fs.measure_text(&label)) as u32, area.height()), Hit::Check(idx)));
         }
         Val::Arrow => {
-            let w = (fs.measure_text(&r.label) + 20).max(60) as u32;
-            // 1 px more padding above and below the label than the old 12 px button.
-            let b = Rect::new(left + 3, mid - 7, w, 14);
-            // The selected button is the one Enter presses: it wears the default ring.
-            let st = BtnState { pressed: selected && pressed, default: selected, ..Default::default() };
+            // 14 px either side of the label, and 16 px high: a pixel clear of the label above and
+            // below. The 20 px row has room for that and a 2 px ring round the selected button
+            // (the heavy double ring of a dialog's default button would need 3 px).
+            let w = (fs.measure_display_text(&i18n::tr_s(&r.label)) + 28).max(64) as u32;
+            let b = Rect::new(left + 3, mid - 8, w, 16);
+            if selected {
+                widgets::rounded_frame(c, Rect::new(b.x() - 2, b.y() - 2, b.width() + 4, b.height() + 4), ink);
+            }
+            let st = BtnState { pressed: selected && pressed, ..Default::default() };
             widgets::draw_button(c, fs, tm, b, &r.label, st);
         }
         Val::Slider(p) => {
@@ -2032,6 +2086,7 @@ fn draw_view(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, region: Rect, r
                 Confirm::Reboot => ("Restart the Cardputer?", "Unsaved work in apps is lost."),
                 Confirm::Poweroff => ("Power off the Cardputer?", "Press the power button to start."),
                 Confirm::Official => ("Switch to the official launcher?", "Harbour will close."),
+                Confirm::BootHarbour => ("Open Harbour at startup?", "Settings > System turns it off."),
                 Confirm::RemoveApp(_) => ("Remove this app from Harbour?", "Its .desktop file goes to the Trash."),
             };
             fs.draw_text(c, base.x() + 12, base.y() + 24, i18n::tr(l1), ink);
@@ -2040,6 +2095,7 @@ fn draw_view(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, region: Rect, r
                 Confirm::Reboot => "Restart",
                 Confirm::Poweroff => "Power Off",
                 Confirm::Official => "Switch",
+                Confirm::BootHarbour => "Turn on",
                 Confirm::RemoveApp(_) => "Remove",
             };
             dialog_buttons(c, fs, tm, &base, "Cancel", ok, on_screen.then_some(&mut *reg));
@@ -2204,7 +2260,8 @@ fn draw_sidebar(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, area: &Rect,
 /// Width the sidebar needs to show every section name whole (icon column + text + margins).
 fn sidebar_full_w(fs: &FontSystem) -> i32 {
     let text = SECTIONS.iter().map(|n| fs.measure_text(i18n::tr_side(n))).max().unwrap_or(0);
-    (20 + text + 10).max(SB_W)
+    // The chosen row also has the 8 px ▶ on its right.
+    (20 + text + 10 + 8).max(SB_W)
 }
 
 /// While the cursor is in the sidebar, it opens out over the page so no section name is cut
@@ -2601,7 +2658,7 @@ mod tests {
         goto(&mut s, Page::Network); // Network
         wait(&mut s);
         assert_eq!(s.rows()[2].val, Val::Text("Harbour Cafe".into()));
-        s.cursor = 8;
+        s.cursor = 9;
         press(&mut s, Keycode::Return); // scan
         wait(&mut s);
         let rows = s.rows();
@@ -2619,7 +2676,7 @@ mod tests {
         let (mut s, _mock, _) = settings();
         goto(&mut s, Page::Network);
         wait(&mut s);
-        s.cursor = 8;
+        s.cursor = 9;
         press(&mut s, Keycode::Return);
         assert!(s.is_busy() && s.view().busy.is_some(), "the empty page shows the scan's gauge");
         wait(&mut s);
@@ -2636,7 +2693,7 @@ mod tests {
         let (mut s, mock, _) = settings();
         goto(&mut s, Page::Network);
         wait(&mut s);
-        s.cursor = 8;
+        s.cursor = 9;
         press(&mut s, Keycode::Return);
         wait(&mut s);
         s.cursor = 2; // Lighthouse 2G (secured, unsaved)
@@ -2691,7 +2748,16 @@ mod tests {
         goto(&mut s, Page::Network);
         wait(&mut s);
         let labels: Vec<_> = s.rows().iter().map(|r| r.label.clone()).collect();
-        assert_eq!(labels, ["Wi-Fi", "Airplane mode", "Network", "IP address", "DNS", "Router", "Signal", "Ethernet", "Scan Wi-Fi"]);
+        assert_eq!(labels, ["Wi-Fi", "Airplane mode", "Network", "IP address", "DNS", "Router", "Signal", "Wi-Fi power saving", "Ethernet", "Scan Wi-Fi"]);
+        assert_eq!(s.rows()[7].val, Val::Toggle(true));
+        s.cursor = 7;
+        press(&mut s, Keycode::Return);
+        wait(&mut s);
+        assert_eq!(mock.wifi_status().powersave, Some(false));
+        assert_eq!(s.rows()[7].val, Val::Toggle(false));
+        press(&mut s, Keycode::Return);
+        wait(&mut s);
+        assert_eq!(mock.wifi_status().powersave, Some(true));
         assert_eq!(s.rows()[4].val, Val::Text("192.168.3.1".into()));
         assert_eq!(s.rows()[5].val, Val::Text("192.168.3.1".into()));
         assert_eq!(s.rows()[1].val, Val::Toggle(false));
@@ -2871,10 +2937,34 @@ mod tests {
     }
 
     #[test]
+    fn open_harbour_at_startup_asks_before_turning_on() {
+        let (mut s, _, _) = settings();
+        goto(&mut s, Page::System);
+        assert_eq!(s.rows()[13].label, "Open Harbour at startup");
+        assert_eq!(s.rows()[13].val, Val::Toggle(false));
+        s.cursor = 13;
+        press(&mut s, Keycode::Return);
+        assert!(matches!(s.page, Page::Confirm(Confirm::BootHarbour)));
+        // Esc: nothing changes.
+        press(&mut s, Keycode::Escape);
+        assert_eq!(s.sys.harbour_at_boot(), Some(false));
+        press(&mut s, Keycode::Return);
+        press(&mut s, Keycode::Return);
+        assert_eq!(s.sys.harbour_at_boot(), Some(true));
+        assert_eq!(s.title(), "Settings: System");
+        assert_eq!(s.rows()[13].val, Val::Toggle(true));
+        // Off goes back at once.
+        press(&mut s, Keycode::Return);
+        assert_eq!(s.sys.harbour_at_boot(), Some(false));
+        // Restart and Power off are the rows after it.
+        assert_eq!((s.rows()[15].label.as_str(), s.rows()[16].label.as_str()), ("Restart", "Power off"));
+    }
+
+    #[test]
     fn restart_requires_confirmation() {
         let (mut s, _, _) = settings();
         goto(&mut s, Page::System);
-        s.cursor = 14;
+        s.cursor = 15;
         press(&mut s, Keycode::Return);
         assert!(matches!(s.page, Page::Confirm(Confirm::Reboot)));
         press(&mut s, Keycode::Escape);
@@ -3121,7 +3211,7 @@ mod tests {
     fn dialog_buttons_are_clickable() {
         let (mut s, _, _) = settings();
         goto(&mut s, Page::System);
-        s.cursor = 14;
+        s.cursor = 15;
         press(&mut s, Keycode::Return);
         assert!(matches!(s.page, Page::Confirm(Confirm::Reboot)));
         s.hits = vec![(Rect::new(0, 0, 50, 20), Hit::Cancel)];
@@ -3173,7 +3263,7 @@ mod tests {
         let (mut s, _, _) = settings();
         let labels = |s: &Settings| s.rows().into_iter().map(|r| r.label).collect::<Vec<_>>();
         goto(&mut s, Page::Display);
-        assert_eq!(labels(&s), ["Language", "Brightness", "Screen off", "Sleep", "Japanese dictionary"]);
+        assert_eq!(labels(&s), ["Language", "Brightness", "Screen off", "Sleep", "Japanese dictionary", "Key hints"]);
         press(&mut s, Keycode::Escape);
         goto(&mut s, Page::Theme);
         assert_eq!(labels(&s), ["Theme", "Invert", "Status bar"]);

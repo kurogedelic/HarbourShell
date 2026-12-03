@@ -247,6 +247,9 @@ pub struct HarbourTalk {
     then_write: bool,
     /// The line in the head row: what is going on, or what went wrong.
     pub status: Option<String>,
+    /// A busy indicator was drawn last frame (so `tick` keeps it turning), and its step.
+    drew_busy: bool,
+    busy_step: u32,
     pub loading_rooms: bool,
     pub loading: bool,
     pub sending: bool,
@@ -318,6 +321,8 @@ impl HarbourTalk {
             field: LineEdit::default(),
             then_write: false,
             status: None,
+            drew_busy: false,
+            busy_step: 0,
             loading_rooms: false,
             loading: false,
             sending: false,
@@ -946,6 +951,9 @@ impl LauncherApp for HarbourTalk {
     fn tick(&mut self, ctx: &Ctx) -> bool {
         let now = ctx.now.timestamp();
         let mut dirty = self.poll();
+        if self.drew_busy {
+            dirty |= widgets::busy_tick(&mut self.busy_step);
+        }
         if !self.is_demo() {
             let due = |t: Option<i64>| t.is_none_or(|t| now - t >= AUTO_RELOAD);
             if self.view == View::Rooms && !self.loading_rooms && due(self.fetched_rooms) {
@@ -974,6 +982,7 @@ impl LauncherApp for HarbourTalk {
         };
         ui::fill_rect(c, Rect::new(0, grid::BAR_H, grid::sw() as u32, (grid::sh() - grid::BAR_H) as u32), p.page);
         let now = ctx.now.timestamp();
+        self.drew_busy = matches!(self.view, View::Rooms | View::Timeline) && self.status_busy();
         match self.view {
             View::Rooms => self.draw_rooms(c, ctx, &p, now),
             View::Timeline => self.draw_timeline(c, ctx, &p, now),
@@ -1023,6 +1032,16 @@ impl HarbourTalk {
         }
     }
 
+    /// The head row's status is a wait: shown as the small round indicator, not as words.
+    fn status_busy(&self) -> bool {
+        self.status.as_deref() == Some("Loading...")
+    }
+
+    /// The small round indicator in the head row, where the left text would start.
+    fn draw_head_busy(&self, c: &mut Canvas, p: &Paint) {
+        widgets::draw_spinner(c, LEFT + 6, head_y() + ROW / 2, 12, widgets::busy_phase(), p.ink, p.faint);
+    }
+
     fn status_text(&self) -> Option<String> {
         self.status.as_deref().map(tr_s)
     }
@@ -1066,11 +1085,15 @@ impl HarbourTalk {
 
     fn draw_rooms(&self, c: &mut Canvas, ctx: &Ctx, p: &Paint, now: i64) {
         let left = match self.status_text() {
+            Some(_) if self.status_busy() => String::new(),
             Some(s) => s,
             None if self.is_demo() => tr("Demo board").to_string(),
             None => tr("Public rooms").to_string(),
         };
         self.draw_head(c, ctx, p, &left, &self.me());
+        if self.status_busy() {
+            self.draw_head_busy(c, p);
+        }
         if self.rooms.is_empty() {
             if !self.loading_rooms {
                 ctx.fs.draw_text(c, LEFT, text_y(page_y() + 4), tr("No rooms on this board."), p.faint);
@@ -1095,10 +1118,14 @@ impl HarbourTalk {
 
     fn draw_timeline(&self, c: &mut Canvas, ctx: &Ctx, p: &Paint, now: i64) {
         let left = match self.status_text() {
+            Some(_) if self.status_busy() => String::new(),
             Some(s) => s,
             None => format!("# {}", self.room_name(&self.room)),
         };
         self.draw_head(c, ctx, p, &left, &self.me());
+        if self.status_busy() {
+            self.draw_head_busy(c, p);
+        }
         if self.posts.is_empty() {
             if !self.loading {
                 ctx.fs.draw_text(c, LEFT, text_y(page_y() + 4), tr("No posts yet."), p.faint);

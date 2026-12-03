@@ -27,10 +27,10 @@ for L in 0 1; do
   shot $L settings 0 "goto:Settings,Return,wait:1200,Escape,wait:400,shot:sidebar,Right,wait:400,shot:inside,Left,wait:200,Down,Down,Down,Return,wait:500,shot:network"
   shot $L ime 0 "goto:Text Editor,Return,wait:900,ctrl+Space,wait:300,text:nihongo,wait:300,shot:compose"
   shot $L sheet 0 "goto:Sheet,Return,wait:900,text:12,Return,text:30,Return,text:=A1+A2,Return,wait:300,Up,Up,Up,wait:300,shot:sheet"
-  shot $L wifi 0 "goto:Interceptor,Return,wait:1800,Right,wait:1500,shot:wifi"
-  shot $L lan 0 "goto:Interceptor,Return,wait:1500,Right,wait:400,Right,wait:900,shot:notice,Return,wait:2500,shot:lan"
-  shot $L ping 0 "goto:Interceptor,Return,wait:1500,Right,Right,Right,wait:500,shot:ping"
-  shot $L devices 0 "goto:Devices,Return,wait:1500,shot:devices"
+  shot $L wifi 0 "goto:Interceptor,Return,wait:600,Right,Return,wait:1500,shot:wifi"
+  shot $L lan 0 "goto:Interceptor,Return,wait:600,Return,wait:400,Right,wait:400,Return,wait:900,shot:notice,Return,wait:2500,shot:lan,wait:400,Down,wait:300,Down,wait:300,Return,wait:300,shot:card"
+  shot $L ping 0 "goto:Interceptor,Return,wait:600,Return,wait:400,Right,Right,wait:500,Return,wait:300,shot:ping,T,wait:200,text:nas.local,wait:300,shot:typing"
+  shot $L devices 0 "goto:Devices,Return,wait:600,Return,wait:1500,shot:devices"
   shot $L lock 0 "wait:600,shot:lock" lock
 done
 ls $OUT | wc -l

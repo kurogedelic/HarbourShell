@@ -135,7 +135,7 @@ impl LauncherApp for Calendar {
         vec![
             k("Left / Right", "Previous / next day"),
             k("Up / Down", "Previous / next week"),
-            k("PageUp / PageDown", "Previous / next month"),
+            k("J / K", "Previous / next month"),
             k("Wheel", "Previous / next month"),
             k("T", "Go to today"),
             k("Double click", "Go to today"),
@@ -184,8 +184,8 @@ impl LauncherApp for Calendar {
             Keycode::Right => day(1),
             Keycode::Up => day(-7),
             Keycode::Down => day(7),
-            Keycode::PageUp => add_months(s, -1),
-            Keycode::PageDown => add_months(s, 1),
+            Keycode::J | Keycode::PageUp => add_months(s, -1),
+            Keycode::K | Keycode::PageDown => add_months(s, 1),
             Keycode::Home | Keycode::T => ctx.now.date_naive(),
             _ => s,
         });
@@ -476,5 +476,21 @@ mod tests {
     #[test]
     fn help_rows_are_filled_in() {
         crate::launcher::help::check_app_rows("Calendar", &Calendar { sel: None, hover: None }.help());
+    }
+
+    #[test]
+    fn j_and_k_step_months() {
+        use crate::font::FontSystem;
+        use crate::system::mock::MockBackend;
+        use crate::theme::{Theme, ThemeManager};
+        let fs = FontSystem::new();
+        let tm = ThemeManager::new(Theme::load_from_yaml("assets/themes/theme-paper.yaml").unwrap());
+        let sys = MockBackend::new();
+        let ctx = Ctx { fs: &fs, tm: &tm, sys: &sys, now: chrono::Local::now() };
+        let mut c = Calendar { sel: Some(d(2026, 3, 31)), hover: None };
+        c.key(Keycode::K, Mod::empty(), false, &ctx);
+        assert_eq!(c.sel, Some(d(2026, 4, 30)));
+        c.key(Keycode::J, Mod::empty(), false, &ctx);
+        assert_eq!(c.sel, Some(d(2026, 3, 30)));
     }
 }

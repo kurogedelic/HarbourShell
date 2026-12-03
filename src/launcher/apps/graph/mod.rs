@@ -949,7 +949,7 @@ impl LauncherApp for Graph {
             k("M", "Maximize the canvas"),
             k("G", "Show / hide the grid"),
             k("R", "New random seed"),
-            k("+ / - / 0", "Zoom in / out / reset the view"),
+            k("J / K / 0", "Zoom out / in / reset the view"),
             k("Drag / Wheel", "Move / zoom the plane"),
             k("Ctrl+Z / Ctrl+Y", "Undo / redo"),
             k("Ctrl+S / Ctrl+E", "Save / export PNG"),
@@ -1066,8 +1066,8 @@ impl LauncherApp for Graph {
             Keycode::M => self.toggle_max(),
             Keycode::G => return self.command("grid", ctx),
             Keycode::R => return self.command("seed", ctx),
-            Keycode::Equals | Keycode::Plus | Keycode::KpPlus => self.zoom_at(0.8, None),
-            Keycode::Minus | Keycode::KpMinus => self.zoom_at(1.25, None),
+            Keycode::K | Keycode::Equals | Keycode::Plus | Keycode::KpPlus => self.zoom_at(0.8, None),
+            Keycode::J | Keycode::Minus | Keycode::KpMinus => self.zoom_at(1.25, None),
             Keycode::Num0 | Keycode::Kp0 | Keycode::Home => return self.command("home", ctx),
             _ => {}
         }
@@ -1484,5 +1484,18 @@ mod tests {
     #[test]
     fn help_rows_are_filled_in() {
         crate::launcher::help::check_app_rows("Graph", &Graph::new().help());
+    }
+
+    #[test]
+    fn j_and_k_zoom_out_and_in() {
+        run(|g, ctx| {
+            let s = g.doc.view.span;
+            key(g, ctx, Keycode::K);
+            assert!(g.doc.view.span < s);
+            key(g, ctx, Keycode::J);
+            assert!((g.doc.view.span - s).abs() < 1e-9 * s);
+            key(g, ctx, Keycode::J);
+            assert!(g.doc.view.span > s);
+        });
     }
 }

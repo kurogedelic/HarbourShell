@@ -62,6 +62,16 @@ pub fn wifi_list(out: &str, saved: &[String]) -> Vec<Ap> {
 }
 
 /// Names of saved Wi-Fi profiles from `nmcli -t -f NAME,TYPE con show`.
+/// `nmcli -g 802-11-wireless.powersave con show <name>`: only "disable" (2) turns it off; "default"
+/// and "ignore" leave the driver's own setting, which is on.
+pub fn powersave(text: &str) -> Option<bool> {
+    match text.trim() {
+        "" => None,
+        "disable" | "2" => Some(false),
+        _ => Some(true),
+    }
+}
+
 pub fn saved_wifi_names(out: &str) -> Vec<String> {
     out.lines()
         .filter_map(|l| {

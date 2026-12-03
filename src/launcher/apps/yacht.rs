@@ -545,9 +545,9 @@ impl LauncherApp for Yacht {
         vec![
             k("Arrows", "Move the cursor"),
             k("Return", "Put or take away a note"),
-            k("- / =", "Shorter / longer note"),
+            k("J / K", "Shorter / longer note"),
             k("Shift+Left / Right", "Shorter / longer note"),
-            k(", / .", "Previous / next sound"),
+            k("N / Shift+N", "Next / previous sound"),
             k("Space", "Play / stop the loop"),
             k("Backspace", "Take away the note"),
         ]
@@ -613,8 +613,9 @@ impl LauncherApp for Yacht {
             Keycode::Right => self.move_cursor(1, 0),
             Keycode::Up => self.move_cursor(0, -1),
             Keycode::Down => self.move_cursor(0, 1),
-            Keycode::Minus | Keycode::KpMinus | Keycode::LeftBracket => return self.resize(-1),
-            Keycode::Equals | Keycode::KpPlus | Keycode::RightBracket => return self.resize(1),
+            Keycode::N => return self.cycle_sound(if shift { -1 } else { 1 }),
+            Keycode::J | Keycode::Minus | Keycode::KpMinus | Keycode::LeftBracket => return self.resize(-1),
+            Keycode::K | Keycode::Equals | Keycode::KpPlus | Keycode::RightBracket => return self.resize(1),
             Keycode::Comma => return self.cycle_sound(-1),
             Keycode::Period => return self.cycle_sound(1),
             Keycode::Return | Keycode::KpEnter => return self.toggle(),
@@ -979,6 +980,29 @@ mod tests {
         assert!(y.pattern.notes.is_empty());
         y.pointer(down, &ctx);
         assert_eq!(y.pattern.notes.len(), 1);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn j_k_and_n_change_the_note_and_the_sound() {
+        let (fs, tm, sys) = ctx_parts();
+        let ctx = Ctx { fs: &fs, tm: &tm, sys: &sys, now: chrono::Local::now() };
+        let path = tmp("letters");
+        let mut y = Yacht::load(path.clone());
+        y.pattern.notes.clear();
+        y.len = 4;
+        y.key(Keycode::J, Mod::empty(), false, &ctx);
+        assert_eq!(y.len, 3);
+        y.key(Keycode::K, Mod::empty(), false, &ctx);
+        y.key(Keycode::K, Mod::empty(), false, &ctx);
+        assert_eq!(y.len, 5);
+        let all = sounds();
+        let from = (y.pattern.engine, y.pattern.preset);
+        let i = all.iter().position(|s| *s == from).unwrap_or(0);
+        y.key(Keycode::N, Mod::empty(), false, &ctx);
+        assert_eq!((y.pattern.engine, y.pattern.preset), all[(i + 1) % all.len()]);
+        y.key(Keycode::N, Mod::LSHIFTMOD, false, &ctx);
+        assert_eq!((y.pattern.engine, y.pattern.preset), all[i]);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

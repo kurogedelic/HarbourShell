@@ -1,0 +1,99 @@
+# I2C addresses: who may answer there. Written for Harbour from the makers' datasheets and the
+# M5Stack Unit pages (addresses are facts; no list was copied). Add rows freely: one per
+# device and address. kind: M5 = an M5Stack Unit you plug into Grove, chip = a bare part.
+# address	name	kind	reads
+10	IMU Pro Unit compass (BMM150)	M5	magnetic field
+10	ES8388 audio codec	chip
+11	ES8389 audio codec	chip
+18	LIS3DH accelerometer	chip	acceleration
+19	LIS3DH accelerometer (alt)	chip	acceleration
+1D	ADXL345 / MMA8452 accelerometer	chip	acceleration
+1E	HMC5883L compass	chip	magnetic field
+20	MCP23017 / PCF8574 I/O expander	chip
+21	QR Code Unit	M5
+21	MCP23017 / PCF8574 I/O expander	chip
+22	MCP23017 / PCF8574 I/O expander	chip
+23	DLight Unit (BH1750)	M5	light
+23	BH1750 light sensor	chip	light
+24	MCP23017 / PCF8574 I/O expander	chip
+25	MCP23017 / PCF8574 I/O expander	chip
+26	4-Relay Unit	M5
+26	Weight / Mini Scales Unit	M5	weight
+26	MCP23017 / PCF8574 I/O expander	chip
+27	EXT.IO Unit (PCA9554)	M5
+27	PCF8574 LCD backpack	chip
+28	BNO055 IMU	chip	orientation
+29	ToF Unit (VL53L0X / VL53L1X)	M5	distance
+29	Color Unit (TCS3472)	M5	color
+29	VL53L0X distance / TCS34725 color	chip
+30	Digi-Clock Unit	M5
+33	Thermal Unit (MLX90640)	M5	temperature image
+36	MAX17048 fuel gauge	chip	battery
+38	AHT20 / AHT10 temp / humidity	chip	temperature, humidity
+39	APDS-9960 gesture / light	chip
+3C	OLED Unit (SH1107)	M5
+3C	SSD1306 / SH1106 OLED	chip
+3D	Glass Unit	M5
+3D	SSD1306 / SH1106 OLED (alt)	chip
+3E	LCD Unit	M5
+40	Encoder Unit	M5
+40	Scroll Unit	M5
+40	INA219 / INA226 current	chip	current, voltage
+40	PCA9685 PWM	chip
+40	HTU21D / Si7021 temp / humidity	chip	temperature, humidity
+41	8Encoder Unit	M5
+41	INA219 current (alt)	chip	current, voltage
+43	ANGLE8 Unit	M5
+44	ENV II / III / IV Unit (SHT3x / 4x)	M5	temperature, humidity
+44	SHT3x / SHT4x temp / humidity	chip	temperature, humidity
+45	EXT.IO2 Unit	M5
+45	SHT3x temp / humidity (alt)	chip	temperature, humidity
+48	ADC / Ameter Unit (ADS11x5)	M5	voltage
+48	ADS1115 / PCF8591 ADC, TMP102	chip	voltage
+49	Vmeter Unit (ADS1115)	M5	voltage
+49	ADS1115 ADC (alt)	chip	voltage
+4A	ADS1115 ADC (alt)	chip	voltage
+4B	ADS1115 ADC (alt)	chip	voltage
+50	EEPROM	chip
+51	RTC Unit (BM8563)	M5	time
+51	PCF8563 RTC / EEPROM	chip	time
+52	Joystick Unit	M5
+52	EEPROM	chip
+53	Accel Unit (ADXL345)	M5	acceleration
+53	EEPROM	chip
+54	EEPROM	chip
+55	BQ27220 fuel gauge	chip	battery
+56	EEPROM	chip
+57	Ultrasonic I2C Unit (RCWL-9620)	M5	distance
+57	Heart Rate Unit (MAX30100)	M5	heart rate
+57	MAX30102 pulse / EEPROM	chip
+58	TVOC/eCO2 Unit (SGP30)	M5	air quality
+59	DAC2 Unit (GP8413)	M5
+59	SGP40 air quality	chip	air quality
+5A	NCIR / NCIR2 Unit (MLX90614)	M5	temperature
+5A	MLX90614 IR thermometer	chip	temperature
+5A	CCS811 / MPR121 / DRV2605	chip
+5B	CCS811 air quality (alt)	chip	air quality
+5C	AM2320 temp / humidity	chip	temperature, humidity
+5F	CardKB Unit	M5	keys
+60	DAC Unit (MCP4725)	M5
+60	MCP4725 DAC / Si1145 light	chip
+61	PbHub Unit	M5
+61	SCD30 CO2	chip	CO2
+62	CO2 / CO2L Unit (SCD4x)	M5	CO2, temperature, humidity
+62	SCD4x CO2	chip	CO2
+63	Joystick2 Unit	M5
+66	KMeter Unit (thermocouple)	M5	temperature
+68	IMU / IMU Pro Unit	M5	acceleration, rotation
+68	DS3231 RTC / MPU6050 / BMI270	chip
+69	MPU6050 / BMI270 (alt)	chip	acceleration, rotation
+6A	LSM6DS3 / QMI8658 IMU	chip	acceleration, rotation
+6B	LSM6DS3 / QMI8658 IMU (alt)	chip	acceleration, rotation
+70	PaHub Unit (PCA9548A)	M5
+70	ENV III pressure (QMP6988)	M5	pressure
+70	TCA9548A I2C mux / HT16K33	chip
+73	Gesture Unit (PAJ7620U2)	M5	gestures
+76	ENV II / IV, BPS Unit (BMP280)	M5	pressure
+76	BME280 / BMP280	chip	pressure, temperature
+77	ENV Pro Unit (BME688)	M5	air quality, pressure
+77	BME280 / BMP280 / BME680 (alt)	chip	pressure, temperature

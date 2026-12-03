@@ -117,6 +117,7 @@ pub const JA: &[(&str, &str)] = &[
     ("Put or take away a note", "ノートを置く / 消す"),
     ("Shorter / longer note", "ノートを短く / 長く"),
     ("Previous / next sound", "前 / 次の音色"),
+    ("Next / previous sound", "次 / 前の音色"),
     ("Play / stop the loop", "ループを再生 / 停止"),
     ("Take away the note", "ノートを消す"),
     // Settings > Network before it has looked

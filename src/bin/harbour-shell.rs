@@ -25,6 +25,7 @@ use harbour_shell::keys::{Keycode, Mod};
 use harbour_shell::gfx::Color;
 use sdl2::pixels::PixelFormatEnum;
 use harbour_shell::gfx::Rect;
+use harbour_shell::bootscreen::{self, BootPack, Stage};
 use harbour_shell::gfx::{Canvas, PixelFormat, Surface};
 use sdl2::surface::Surface as SdlSurface;
 
@@ -63,6 +64,66 @@ use harbour_shell::theme::{Theme, ThemeManager};
 
 use harbour_shell::platform::display::Display;
 type Fb = Box<dyn Display>;
+
+/// The loading screen (bootscreen.rs): on the Cardputer's panel from the moment the display is
+/// open until the first home frame, the bar filling as each loading step starts, in the theme
+/// Harbour is set to. `HARBOUR_BOOT_SHOT=dir` shows it in any 320 x 170 run and saves each step as
+/// `boot-<n>.bmp` there.
+struct BootShow {
+    pack: BootPack,
+    shots: Option<String>,
+    n: u32,
+    started: Instant,
+    stage: Stage,
+}
+
+impl BootShow {
+    fn new(panel: bool, size: (i32, i32), started: Instant) -> Option<BootShow> {
+        let shots = std::env::var("HARBOUR_BOOT_SHOT").ok();
+        if size != (bootscreen::W as i32, bootscreen::H as i32) || !(panel || shots.is_some()) {
+            return None;
+        }
+        let colors = bootscreen::theme_colors(&bootscreen::configured_theme(&config::default_path()))
+            .or_else(|| bootscreen::theme_colors(harbour_shell::launcher::settings::THEMES[0].1))?;
+        let mark = harbour_shell::imgload::load_rgba(Path::new("assets/images/splash.png")).ok();
+        let mut fs = FontSystem::new();
+        fs.load_font(load_mplus_f12r());
+        fs.display = harbour_shell::font::load_display_font();
+        let pack = BootPack::render(&fs, colors, mark.as_ref().map(|(px, w, h)| (&px[..], *w, *h)), &format!("Version {}", env!("CARGO_PKG_VERSION")));
+        eprintln!("[boot] screen drawn at {} ms", started.elapsed().as_millis());
+        Some(BootShow { pack, shots, n: 0, started, stage: Stage::Fonts })
+    }
+
+    fn show(&mut self, fraction: f32, canvas: &mut Canvas, host: &mut Host, fb: &mut Option<Fb>) {
+        let px = self.pack.frame(fraction, self.stage);
+        let s = canvas.surface_mut();
+        let (w, stride) = (bootscreen::W, s.stride());
+        for (y, row) in px.chunks(w).enumerate() {
+            s.pixels_mut()[y * stride..y * stride + w].copy_from_slice(row);
+        }
+        host.present(canvas);
+        if let Some(f) = fb.as_mut() {
+            let _ = push_frame(canvas, f);
+        }
+        if let Some(dir) = &self.shots {
+            let _ = save_shot(canvas, &format!("{dir}/boot-{}.bmp", self.n));
+        }
+        self.n += 1;
+    }
+
+    /// `stage` starts: its line, and the bar at its share of Harbour's loading.
+    fn step(&mut self, stage: Stage, canvas: &mut Canvas, host: &mut Host, fb: &mut Option<Fb>) {
+        eprintln!("[boot] {:?} at {} ms", stage, self.started.elapsed().as_millis());
+        self.stage = stage;
+        self.show(bootscreen::harbour_share(stage), canvas, host, fb);
+    }
+
+    /// Loaded: the bar full, just before the first home frame replaces it.
+    fn finish(mut self, canvas: &mut Canvas, host: &mut Host, fb: &mut Option<Fb>) {
+        eprintln!("[boot] ready at {} ms", self.started.elapsed().as_millis());
+        self.show(1.0, canvas, host, fb);
+    }
+}
 
 enum Screen {
     Home,
@@ -126,13 +187,25 @@ enum PanelFor {
     OpenFile,
 }
 
+/// An install request: the install card, or (in app mode, where Harbour asks for no password) a
+/// note of the command to run.
+fn install_or_say(req: harbour_shell::launcher::installer::InstallReq, toast: &mut Option<Toast>) {
+    if harbour_shell::rt::app_mode() {
+        if let Some(cmd) = req.command_line() {
+            *toast = Some(Toast { text: format!("Needs: {cmd}"), fraction: None, until: Instant::now() + Duration::from_secs(6) });
+            return;
+        }
+    }
+    *INSTALL_REQ.lock().unwrap() = Some(req);
+}
+
 fn apply_app_action(action: AppAction, screen: &mut Screen, workdir: &Path, shared: &Arc<Shared>, toast: &mut Option<Toast>) {
     match action {
         AppAction::None => {}
         AppAction::Quit => *screen = Screen::Home,
         AppAction::Toast(text) => *toast = Some(Toast { text, fraction: None, until: Instant::now() + Duration::from_secs(2) }),
         AppAction::Open { app, path } => *OPEN_REQ.lock().unwrap() = Some((app, path)),
-        AppAction::Install(req) => *INSTALL_REQ.lock().unwrap() = Some(req),
+        AppAction::Install(req) => install_or_say(req, toast),
         AppAction::Launch(cmd) => {
             // No shell; an empty command must not reach Terminal::spawn.
             let argv: Vec<String> = cmd.split_whitespace().map(str::to_string).collect();
@@ -171,6 +244,7 @@ extern "C" fn on_term(_: libc::c_int) {
 }
 
 fn main() -> Result<(), String> {
+    let started = Instant::now();
     // systemd stops the service with SIGTERM: leave the main loop cleanly.
     unsafe {
         libc::signal(libc::SIGTERM, on_term as extern "C" fn(libc::c_int) as libc::sighandler_t);
@@ -181,11 +255,15 @@ fn main() -> Result<(), String> {
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
             let key = match a.as_str() {
+                "--app" => {
+                    std::env::set_var("HARBOUR_APP", "1");
+                    continue;
+                }
                 "--demo" => "HARBOUR_SCRIPT_FILE",
                 "--rec" => "HARBOUR_REC_DIR",
                 "--rec-fps" => "HARBOUR_REC_FPS",
                 "--help" | "-h" => {
-                    println!("harbour-shell [--demo script.txt] [--rec DIR] [--rec-fps N]   (see docs/DESIGN.md, demo/README.md)");
+                    println!("harbour-shell [--app] [--demo script.txt] [--rec DIR] [--rec-fps N]   (see docs/DESIGN.md, demo/README.md)");
                     return Ok(());
                 }
                 _ => continue,
@@ -198,6 +276,20 @@ fn main() -> Result<(), String> {
     }
     if let Ok(root) = std::env::var("HARBOUR_ROOT") {
         std::env::set_current_dir(&root).map_err(|e| format!("HARBOUR_ROOT {root}: {e}"))?;
+    } else if !Path::new("assets").is_dir() {
+        // Started without HARBOUR_ROOT somewhere else (APPLaunch starts apps in the home folder):
+        // the data folder of the installed binary.
+        if let Some(root) = std::env::current_exe().ok().and_then(|e| harbour_shell::rt::find_root(&e)) {
+            std::env::set_current_dir(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+        }
+    }
+    // App mode (--app, the store package's .desktop): one app of the official launcher, drawing
+    // on the panel the launcher hands over.
+    if env_bool("HARBOUR_APP") {
+        harbour_shell::rt::set_app_mode(true);
+        if std::env::var_os("HARBOUR_FB").is_none() && std::env::var_os("HARBOUR_HEADLESS").is_none() {
+            std::env::set_var("HARBOUR_FB", "/dev/fb0");
+        }
     }
     let fb_path = std::env::var("HARBOUR_FB").ok();
     let headless = env_bool("HARBOUR_HEADLESS") || fb_path.is_some();
@@ -209,7 +301,10 @@ fn main() -> Result<(), String> {
     sdl2::image::init(sdl2::image::InitFlag::PNG)?;
     let sdl = sdl2::init()?;
     // The shell's own sounds (menu clicks, windows) and app loops: one device for the whole run.
-    let _sound = if headless { None } else { harbour_shell::sound::init(&sdl) };
+    // On the device the picture goes to the panel without SDL's video, but the sound still goes
+    // through SDL (ALSA / the sound server). Only a run with no device at all (HARBOUR_HEADLESS:
+    // tests, shots) stays silent.
+    let _sound = if env_bool("HARBOUR_HEADLESS") { None } else { harbour_shell::sound::init(&sdl) };
     sdl.mouse().show_cursor(false);
     let video = sdl.video()?;
     let scale: u32 = if headless {
@@ -261,6 +356,17 @@ fn main() -> Result<(), String> {
     let mut canvas = Canvas::new(Surface::new(desk_size.0 as u32, desk_size.1 as u32));
     let mut host = Host::new(host_canvas, &host_tc, desk_size.0 as u32, desk_size.1 as u32, !headless)?;
 
+    // The panel behind a scaler: whole-number scaling, centred, turned, toned for grey / 1-bit.
+    let mut fb: Option<Fb> = panel.take().map(|d| Box::new(disp::Scaled::new(d, (desk_size.0 as usize, desk_size.1 as usize), panel_scale, rotation)) as Fb);
+    if let Some(f) = fb.as_ref() {
+        f.unblank(); // a previous process may have left the panel powered down
+    }
+    // The loading screen, until the first home frame.
+    let mut boot = BootShow::new(fb.is_some(), desk_size, started);
+    if let Some(b) = boot.as_mut() {
+        b.step(Stage::Fonts, &mut canvas, &mut host, &mut fb);
+    }
+
     // Fonts, theme, assets.
     let mut fs = FontSystem::new();
     fs.load_font(load_mplus_f12r());
@@ -277,6 +383,9 @@ fn main() -> Result<(), String> {
         }
     } else if let Err(e) = fs.load_jis_font("assets/fonts/mplus_j12r.bdf") {
         eprintln!("[font] JIS BDF load failed: {e}");
+    }
+    if let Some(b) = boot.as_mut() {
+        b.step(Stage::Apps, &mut canvas, &mut host, &mut fb);
     }
     let mut assets = AssetStore::new()?;
     // Built-in app packages: apps/<id>/<id>.desktop, icon.png and res/ (see launcher::packages).
@@ -299,6 +408,9 @@ fn main() -> Result<(), String> {
         }
     }
 
+    if let Some(b) = boot.as_mut() {
+        b.step(Stage::Input, &mut canvas, &mut host, &mut fb);
+    }
     // System backend and shared config.
     let sys: Arc<dyn Backend> = if cfg!(target_os = "linux") && !env_bool("HARBOUR_MOCK") {
         Arc::new(LinuxBackend::new())
@@ -372,12 +484,6 @@ fn main() -> Result<(), String> {
     }
     let _ = &tx;
 
-    // The panel behind a scaler: whole-number scaling, centred, turned, toned for grey / 1-bit.
-    let mut fb: Option<Fb> = panel.take().map(|d| Box::new(disp::Scaled::new(d, (desk_size.0 as usize, desk_size.1 as usize), panel_scale, rotation)) as Fb);
-    if let Some(f) = fb.as_ref() {
-        f.unblank(); // a previous process may have left the panel powered down
-    }
-
     // Background status poller (battery + Wi-Fi) for the menu strip.
     let status = Arc::new(Mutex::new(StatusView::default()));
     spawn_status(sys.clone(), status.clone());
@@ -425,6 +531,8 @@ fn main() -> Result<(), String> {
     editor.mark_clean();
 
     let mut toast: Option<Toast> = None;
+    // The key hints that slide up after a pause (Settings > Display > Key hints).
+    let mut key_hints = harbour_shell::launcher::keyhints::Idle::new(Instant::now());
     let mut last_input = Instant::now();
     let mut screen_off_prev: Option<u32> = None;
     // Fade-out before the screen turns off: (start, brightness before).
@@ -496,8 +604,14 @@ fn main() -> Result<(), String> {
     // `process` below turns typed keys into `Input::Text` before anything else sees them.
     let mut ime = harbour_shell::launcher::ime_glue::ImeGlue::from_config(&cfg.lock().unwrap());
     if ime.enabled() {
+        if let Some(b) = boot.as_mut() {
+            b.step(Stage::Dictionary, &mut canvas, &mut host, &mut fb);
+        }
         // The dictionary is optional and user-installed (harbourctl ime-install); without it: kana only.
         eprintln!("{}", ime.load_data(&harbour_shell::launcher::ime_glue::data_dir()));
+    }
+    if let Some(b) = boot.take() {
+        b.finish(&mut canvas, &mut host, &mut fb);
     }
     let mut rec = Recorder::from_env();
     // Gamepads in a desktop window (SDL's game controllers); on a device they are read from evdev.
@@ -534,7 +648,7 @@ fn main() -> Result<(), String> {
     let mut dcur = (SCREEN_W as i32 / 2, SCREEN_H as i32 / 2);
 
     'main: loop {
-        if TERMINATE.load(std::sync::atomic::Ordering::SeqCst) {
+        if TERMINATE.load(std::sync::atomic::Ordering::SeqCst) || harbour_shell::rt::quit_requested() {
             break 'main;
         }
         // ---- gather input ------------------------------------------------------
@@ -978,6 +1092,22 @@ fn main() -> Result<(), String> {
             };
         }
 
+        // ---- key hints: any key or pointer puts them away; a pause on a screen brings them ----
+        {
+            use harbour_shell::launcher::keyhints;
+            keyhints::set_mode_value(cfg.lock().map(|c| c.get_int("harbour_key_hints", 0)).unwrap_or(0));
+            let now = Instant::now();
+            let name = screen_help(&screen, agent_open).0;
+            let user_input = inputs.iter().any(|i| !matches!(i, Input::Quit));
+            if user_input {
+                key_hints.input(now, &name);
+            }
+            let has = key_hints_wanted(&screen, agent_open, locked, help.is_some(), installer.is_some(), osk.is_some(), desk.is_some()) && toast.is_none();
+            if key_hints.tick(now, &name, has) {
+                dirty = true;
+            }
+        }
+
         // ---- the keyboard's room: a screen that lays itself out ends above the on-screen keyboard ----
         let osk_cut = osk_room(osk.is_some(), desk.is_some(), locked, &screen, desk_size);
         if osk_cut > 0 {
@@ -1397,6 +1527,12 @@ fn main() -> Result<(), String> {
                 // Any other key between two Tabs means they were not a double tap.
                 Input::Key { key, repeat: false, .. } if !is_modifier_key(*key) => tab.other_key(),
                 Input::KeyUp { key } => {
+                    // The app in front hears every key let go (MIDI's Play ends its note).
+                    if *key != Keycode::Tab && !agent_open {
+                        if let Screen::App(a) = &mut screen {
+                            a.key_up(*key);
+                        }
+                    }
                     if *key == Keycode::Tab {
                         let now = Instant::now();
                         let free = !locked && zoom.is_none() && app_menu.is_none() && save_panel.is_none() && unsaved.is_none() && home_modal.is_none();
@@ -1867,6 +2003,7 @@ fn main() -> Result<(), String> {
             match input {
                 Input::Quit => break 'main,
                 // Pointer input was already turned into selections / keys above.
+                // Key releases went to the app above (with the Tab gestures).
                 Input::KeyUp { .. } | Input::MouseMove { .. } | Input::MouseButton { .. } | Input::MouseWheel { .. } | Input::Pad { .. } | Input::Stick { .. } => {}
                 // Hold Sym (push-to-talk) talks to Muse while the Agent panel is open; elsewhere it is ignored.
                 Input::Voice(down) => {
@@ -1954,7 +2091,7 @@ fn main() -> Result<(), String> {
                                 s.set_apps(app_refs(&apps));
                             }
                         }
-                        SettingsEvent::Install(req) => *INSTALL_REQ.lock().unwrap() = Some(req),
+                        SettingsEvent::Install(req) => install_or_say(req, &mut toast),
                         SettingsEvent::Launch(exec) => {
                             let entry = AppEntry {
                                 id: String::new(),
@@ -2418,6 +2555,11 @@ fn main() -> Result<(), String> {
 
         // Auto lock (`harbour_lock_auto`, seconds of idle time; 0 = never), as a long Tab would.
         // Not while a script drives the screen, nor while the zoom animation runs.
+        // An app that is being watched (a meter, a tone) keeps the screen on and unlocked.
+        let app_awake = !locked && matches!(&screen, Screen::App(a) if a.keep_awake());
+        if app_awake {
+            last_input = Instant::now();
+        }
         if !locked && script.is_none() && zoom.is_none() {
             let auto = cfg.lock().map(|c| lock::auto_lock_secs(&c)).unwrap_or(0);
             if auto > 0 && last_input.elapsed() >= Duration::from_secs(auto) {
@@ -2811,6 +2953,11 @@ fn main() -> Result<(), String> {
                 }
                 if let Some(z) = &zoom {
                     chrome::draw_zoom(&mut canvas, &tm, z.from, z.to, z.t);
+                }
+                // The key hints, sliding up over the bottom row of the screen.
+                let p = key_hints.progress(Instant::now());
+                if p > 0.0 && toast.is_none() && key_hints_wanted(&screen, agent_open, locked, help.is_some(), installer.is_some(), osk.is_some(), desk.is_some()) {
+                    draw_key_hints(&mut canvas, &fs, &tm, &screen_help(&screen, agent_open).1, p);
                 }
                 if let Some(t) = &toast {
                     chrome::draw_toast(&mut canvas, &fs, &tm, &t.text, t.fraction);
@@ -3919,6 +4066,47 @@ fn system_menu(screen: &Screen) -> harbour_shell::launcher::widgets::AppMenu {
 }
 
 /// Help for the screen in front: its name and its own keys (apps give theirs; the host's screens here).
+/// The screen in front may get the key hints row: an app or tool screen (not Home, which has no
+/// bottom row to spare), nothing over it, not a desk, not a frozen test run, and not an app that
+/// keeps its own row of keys.
+#[allow(clippy::too_many_arguments)]
+fn key_hints_wanted(screen: &Screen, agent_open: bool, locked: bool, help: bool, installer: bool, osk: bool, desk: bool) -> bool {
+    if agent_open || locked || help || installer || osk || desk || harbour_shell::rt::frozen() {
+        return false;
+    }
+    match screen {
+        Screen::Home => false,
+        // Settings' own notes use the bottom row.
+        Screen::Settings(s) => !s.has_note(),
+        Screen::App(a) => !a.draws_key_hints() && !a.help().is_empty(),
+        _ => true,
+    }
+}
+
+/// The row: the bottom 16 px of the screen, slid up by `p` (0..=1), a rule on its top edge.
+fn draw_key_hints(canvas: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, rows: &[(String, String)], p: f32) {
+    use harbour_shell::launcher::keyhints;
+    const H: i32 = 16;
+    let bottom = harbour_shell::grid::frame_bottom() + 1;
+    let w = harbour_shell::grid::sw();
+    let shown = ((H as f32) * p).round() as i32;
+    if shown <= 0 {
+        return;
+    }
+    let band = Rect::new(0, bottom - shown, w as u32, shown as u32);
+    let old = canvas.clip_rect();
+    canvas.set_clip_rect(band);
+    let bg = tm.get_color("home_bg");
+    let ink = tm.get_color("foreground");
+    let faint = harbour_shell::launcher::widgets::secondary_ink(tm);
+    harbour_shell::ui::fill_rect(canvas, band, bg);
+    harbour_shell::ui::line(canvas, 0, bottom - shown, w - 1, bottom - shown, ink);
+    let row = Rect::new(harbour_shell::grid::MARGIN + 2, bottom - shown + 1, (w - 2 * harbour_shell::grid::MARGIN - 4).max(0) as u32, (H - 1) as u32);
+    let (left, esc) = keyhints::fit(fs, rows, row.width() as i32);
+    keyhints::draw(canvas, fs, row, &left, esc.as_ref(), ink, bg, faint);
+    canvas.set_clip_rect(old);
+}
+
 fn screen_help(screen: &Screen, agent_open: bool) -> (String, Vec<(String, String)>) {
     let k = |a: &str, b: &str| (a.to_string(), b.to_string());
     if agent_open {

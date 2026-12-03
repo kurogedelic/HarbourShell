@@ -40,7 +40,7 @@ demo/record_mock.sh demo/chapters/02_theme.script demo/out/theme.mp4 6
 The mock shows placeholders for Wi-Fi/Bluetooth/battery, no microphone/camera, no network for the Browser.
 
 ## Auto-filming on the device (needs the owner's go-ahead at each point marked ASK)
-1. ASK: deploy the build (`tools_build_arm64.sh`, `tools_make_bundle.sh`, `install_user.sh`). This session never deploys.
+1. ASK: deploy the build (`packaging/build_arm64.sh`, `packaging/make_bundle.sh`, `install_user.sh`). This session never deploys.
 2. ASK: stop the service that owns the LCD (the display is single-owner): `systemctl --user stop harbour-shell`
    (unit name per `install_user.sh`; restart it afterwards). `sudo` is only needed if your install uses a system unit.
 3. Run in the foreground on the device (over ssh, or on its own console):

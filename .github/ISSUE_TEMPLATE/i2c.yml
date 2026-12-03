@@ -1,0 +1,29 @@
+name: An I2C device to add
+description: Devices > I2C shows no name, or a wrong one, for something you plugged in.
+labels: [data, i2c]
+body:
+  - type: input
+    id: address
+    attributes:
+      label: Address
+      placeholder: "0x44"
+    validations:
+      required: true
+  - type: input
+    id: name
+    attributes:
+      label: Unit or chip
+      placeholder: "ENV IV Unit (SHT40)"
+    validations:
+      required: true
+  - type: input
+    id: link
+    attributes:
+      label: Its page or datasheet
+    validations:
+      required: true
+  - type: input
+    id: reads
+    attributes:
+      label: What it measures
+      placeholder: "temperature, humidity"

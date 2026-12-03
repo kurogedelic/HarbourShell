@@ -1192,4 +1192,14 @@ mod tests {
         d.say("hi");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn the_list_picker_takes_f_and_x_as_arrows() {
+        let mut p = ListPicker::new("Move", vec!["a".into(), "b".into(), "c".into()]);
+        p.key(Keycode::X);
+        p.key(Keycode::X);
+        assert_eq!(p.sel, 2);
+        p.key(Keycode::F);
+        assert_eq!(p.sel, 1);
+    }
 }

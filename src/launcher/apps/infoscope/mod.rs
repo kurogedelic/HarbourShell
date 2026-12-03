@@ -54,6 +54,10 @@ const LIST_Y: i32 = widgets::FOLDER_BODY_Y;
 fn list_rows() -> usize {
     ((crate::grid::frame_bottom() + 1 - LIST_Y) / ROW) as usize
 }
+/// The search page: the field sits this far below the tab strip, and the hits start on this row,
+/// so the field has room above and below it.
+const SEARCH_GAP: i32 = 8;
+const SEARCH_FIRST: usize = 2;
 const LEFT: i32 = 6;
 const RIGHT: i32 = 312;
 /// Right edge of list text: clear of the scroll bar column.
@@ -197,9 +201,17 @@ pub struct Infoscope {
     rx: Receiver<(u64, FeedResult)>,
     /// A short line in the channel row ("Updated 12:30", "Offline", an error).
     status: String,
+    /// A busy indicator was drawn last frame (so `tick` keeps it turning), and its step.
+    drew_busy: std::cell::Cell<bool>,
+    busy_step: u32,
     mock: bool,
     // Search
     query: LineEdit,
+    /// Typing into the search field. Coming to the Search tab does not start it (Tab, the
+    /// arrows and 1-4 keep moving between tabs); Return or Ctrl+F does.
+    search_typing: bool,
+    /// Inside the channel in front (its keys work); false while choosing a tab on the strip.
+    in_page: bool,
     hits: Vec<Hit>,
     found: Pos,
     index: Option<Vec<search::Entry>>,
@@ -255,8 +267,12 @@ impl Infoscope {
             tx,
             rx,
             status: String::new(),
+            drew_busy: std::cell::Cell::new(false),
+            busy_step: 0,
             mock,
             query: LineEdit::default(),
+            search_typing: false,
+            in_page: false,
             hits: Vec::new(),
             found: Pos::default(),
             index: None,
@@ -520,7 +536,7 @@ impl Infoscope {
             (NEWS, NewsView::Items) => (self.items.scroll, self.cache.items.len(), list_rows(), 0),
             (NEWS, NewsView::Article) => (self.art_scroll, self.art_len(), list_rows(), 0),
             (NEWS, NewsView::Feeds) => (self.feeds.scroll, self.subs.feeds.len() + 1, list_rows(), 0),
-            (SEARCH, _) if !self.query.is_empty() => (self.found.scroll, self.hits.len(), list_rows() - 1, 1),
+            (SEARCH, _) if !self.query.is_empty() => (self.found.scroll, self.hits.len(), list_rows() - SEARCH_FIRST, SEARCH_FIRST),
             _ => return None,
         };
         (len > rows).then(|| ScrollBar::new(bar_rect(first, rows), len, rows, scroll))
@@ -539,7 +555,7 @@ impl Infoscope {
                 self.confirm = None;
                 pull(&mut self.feeds, list_rows())
             }
-            (SEARCH, _) => pull(&mut self.found, list_rows() - 1),
+            (SEARCH, _) => pull(&mut self.found, list_rows() - SEARCH_FIRST),
             _ => {}
         }
     }
@@ -584,11 +600,17 @@ impl Infoscope {
 
     fn set_channel(&mut self, ch: usize) {
         self.confirm = None;
+        self.search_typing = false;
         if ch == SEARCH {
             self.enter_search();
         } else {
             self.channel = ch;
         }
+    }
+
+    /// Choosing a channel on the tab strip: arrows move between tabs, Return goes in.
+    fn on_strip(&self) -> bool {
+        !self.in_page && !self.typing() && self.confirm.is_none()
     }
 
     fn cycle(&mut self, d: isize) {
@@ -612,13 +634,12 @@ impl Infoscope {
                 self.add.clear();
                 self.view = NewsView::Feeds;
             }
-            (SEARCH, _) if !self.query.is_empty() => {
+            // Typing: Esc clears the field, then stops typing; not typing, it goes back to News.
+            (SEARCH, _) if self.search_typing && !self.query.is_empty() => {
                 self.query.clear();
                 self.update_hits();
             }
-            // An empty search field: Esc leaves it (the Search channel is always typing, so
-            // Left / Right / 1-4 go to the field; without this only Tab got out).
-            (SEARCH, _) => self.set_channel(NEWS),
+            (SEARCH, _) if self.search_typing => self.search_typing = false,
             _ => return false,
         }
         true
@@ -637,7 +658,8 @@ impl Infoscope {
                 }
             }
             (NEWS, NewsView::AddFeed) => self.subscribe(),
-            (SEARCH, _) => return self.open_hit(),
+            (SEARCH, _) if self.search_typing => return self.open_hit(),
+            (SEARCH, _) => self.search_typing = true,
             _ => {}
         }
         AppAction::None
@@ -651,14 +673,14 @@ impl Infoscope {
                 self.confirm = None;
                 self.feeds.step(d, self.subs.feeds.len() + 1, list_rows());
             }
-            (SEARCH, _) => self.found.step(d, self.hits.len(), list_rows() - 1),
+            (SEARCH, _) => self.found.step(d, self.hits.len(), list_rows() - SEARCH_FIRST),
             _ => {}
         }
     }
 
     /// True while typed text goes into a field.
     fn typing(&self) -> bool {
-        self.channel == SEARCH || (self.channel == NEWS && self.view == NewsView::AddFeed)
+        (self.channel == SEARCH && self.search_typing) || (self.channel == NEWS && self.view == NewsView::AddFeed)
     }
 
     /// The page on screen now.
@@ -770,7 +792,7 @@ fn channel_labels() -> [&'static str; 4] {
 }
 
 fn tabs<'a>(fs: &FontSystem, tm: &ThemeManager, labels: &'a [&'a str], active: usize) -> widgets::Tabs<'a> {
-    widgets::Tabs::folder_fit(fs, labels, active, tm)
+    widgets::Tabs::folder_snug(fs, labels, active, tm)
 }
 
 fn row_rect(i: usize) -> Rect {
@@ -817,15 +839,47 @@ fn centered(c: &mut Canvas, fs: &FontSystem, p: &Paint, y: i32, text: &str, col:
     fs.draw_text(c, 160 + p.ox - fs.measure_text(text) / 2, y, text, col);
 }
 
+/// Notes that mean "wait": shown as the turning indicator, not as words.
+fn is_busy_note(n: &str) -> bool {
+    matches!(n, "Loading..." | "Indexing...")
+}
+
 impl Infoscope {
+    /// A centred note on page row `row`; a busy one is the round indicator.
+    fn draw_note(&self, c: &mut Canvas, ctx: &Ctx, p: &Paint, row: usize, note: &'static str) {
+        let r = p.row(row);
+        if is_busy_note(note) {
+            widgets::draw_spinner(c, 160 + p.ox, r.y() + r.height() as i32 / 2, 20, widgets::busy_phase(), p.ink, p.muted);
+            self.drew_busy.set(true);
+        } else {
+            centered(c, ctx.fs, p, text_y(r), tr(note), p.muted);
+        }
+    }
+
+    /// The strip's status is a wait (loading the feeds, indexing the files), and the page does
+    /// not already show the round indicator.
+    fn status_busy(&self) -> bool {
+        if self.confirm.is_some() || self.page().note.is_some_and(is_busy_note) {
+            return false;
+        }
+        is_busy_note(&self.status) || (self.status.is_empty() && self.channel == SEARCH && self.index_rx.is_some())
+    }
+
     fn draw_tabs(&self, c: &mut Canvas, ctx: &Ctx) {
         let (fs, tm) = (ctx.fs, ctx.tm);
         let labels = channel_labels();
         let mut tabs = tabs(fs, tm, &labels, self.channel);
         // The page here is Infoscope's own face (light even on Invert themes): the rule must stand out from it.
         tabs.page = Some(paint(ctx).face);
+        tabs.focused = self.on_strip();
         tabs.draw_strip(c, fs, tm);
         // Status on the strip, right of the tabs, level with the idle tab labels.
+        if self.status_busy() {
+            let r = Rect::new(RIGHT - 40, crate::grid::BAR_H + 7, 40, 8);
+            widgets::draw_busy_bar(c, r, widgets::busy_phase(), widgets::secondary_ink(tm), paint(ctx).face);
+            self.drew_busy.set(true);
+            return;
+        }
         let status = self.status_text();
         if !status.is_empty() {
             let s = fit(fs, &status, RIGHT - tabs.end_x() - 4);
@@ -853,7 +907,7 @@ impl Infoscope {
         let (left, right) = (LEFT + p.ox, list_right() + p.ox);
         let fs = ctx.fs;
         if self.cache.items.is_empty() {
-            centered(c, fs, p, text_y(p.row(3)), tr(self.empty_note()), p.muted);
+            self.draw_note(c, ctx, p, 3, self.empty_note());
             return;
         }
         for (row, i) in (self.items.scroll..self.cache.items.len()).take(list_rows()).enumerate() {
@@ -888,7 +942,7 @@ impl Infoscope {
                     fs.draw_text(c, left, y, &m, p.face);
                 }
                 Line::Text(t, indent) => fs.draw_text(c, left + indent, y, t, p.ink),
-                Line::Note(n) => centered(c, fs, p, y, tr(n), p.muted),
+                Line::Note(n) => self.draw_note(c, ctx, p, row, n),
             }
         }
         draw_bar(c, ctx.tm, p, self.art_scroll, lines.len(), list_rows(), 0, self.sb_drag);
@@ -924,18 +978,18 @@ impl Infoscope {
     }
 
     /// A one-line text field with a frame 1 px inside its row.
-    fn draw_field(c: &mut Canvas, p: &Paint, ctx: &Ctx, row: usize, x: i32, e: &LineEdit) {
+    fn draw_field(c: &mut Canvas, p: &Paint, ctx: &Ctx, row: usize, dy: i32, x: i32, e: &LineEdit, typing: bool) {
         let (x, right) = (x + p.ox, RIGHT + p.ox);
         let r = p.row(row);
         // The shared text field, in the face's own colours, one whole row high.
-        let frame = Rect::new(x, r.y(), (right - x + 2) as u32, widgets::FIELD_H as u32);
-        widgets::draw_field(c, ctx.fs, ctx.tm, frame, &widgets::Field { text: &e.text, caret: Some(e.caret), fill: Some(p.face), ink: Some(p.ink), ..Default::default() });
+        let frame = Rect::new(x, r.y() + dy, (right - x + 2) as u32, widgets::FIELD_H as u32);
+        widgets::draw_field(c, ctx.fs, ctx.tm, frame, &widgets::Field { text: &e.text, caret: typing.then_some(e.caret), fill: Some(p.face), ink: Some(p.ink), ..Default::default() });
     }
 
     fn draw_add(&self, c: &mut Canvas, p: &Paint, ctx: &Ctx) {
         let fs = ctx.fs;
         fs.draw_text(c, LEFT + p.ox, text_y(p.row(0)), tr("Feed address (RSS or Atom):"), p.ink);
-        Self::draw_field(c, p, ctx, 1, 4, &self.add);
+        Self::draw_field(c, p, ctx, 1, 0, 4, &self.add, true);
     }
 
     fn draw_search(&self, c: &mut Canvas, p: &Paint, ctx: &Ctx) {
@@ -943,10 +997,15 @@ impl Infoscope {
         let fs = ctx.fs;
         let label = tr("Find");
         let r = p.row(0);
+        let r = Rect::new(r.x(), r.y() + SEARCH_GAP, r.width(), r.height());
         let lw = fs.measure_display_text(label);
         ui::fill_rect(c, Rect::new(4 + p.ox, r.y(), (lw + 8) as u32, widgets::FIELD_H as u32), p.ink);
         fs.draw_display_text(c, 8 + p.ox, text_y(r), label, p.face);
-        Self::draw_field(c, p, ctx, 0, lw + 14, &self.query);
+        Self::draw_field(c, p, ctx, 0, SEARCH_GAP, lw + 14, &self.query, self.search_typing);
+        if !self.search_typing && self.query.is_empty() {
+            fs.draw_text(c, left, text_y(p.row(SEARCH_FIRST)), tr("Return: start typing"), p.ink);
+            return;
+        }
         if self.query.is_empty() {
             let lines: &[&str] = if self.search_root.is_some() {
                 &["Type to find files on this device,", "or to search the web in the Browser."]
@@ -954,14 +1013,14 @@ impl Infoscope {
                 &["Type to search the web in the Browser."]
             };
             for (k, l) in lines.iter().enumerate() {
-                fs.draw_text(c, left, text_y(p.row(2 + k)), tr(l), p.muted);
+                fs.draw_text(c, left, text_y(p.row(SEARCH_FIRST + k)), tr(l), p.muted);
             }
             return;
         }
-        for (row, i) in (self.found.scroll..self.hits.len()).take(list_rows() - 1).enumerate() {
+        for (row, i) in (self.found.scroll..self.hits.len()).take(list_rows() - SEARCH_FIRST).enumerate() {
             let sel = i == self.found.cursor;
-            let col = draw_row(c, ctx.tm, p, row + 1, sel);
-            let r = p.row(row + 1);
+            let col = draw_row(c, ctx.tm, p, row + SEARCH_FIRST, sel);
+            let r = p.row(row + SEARCH_FIRST);
             match &self.hits[i] {
                 Hit::File(e) => {
                     let parent = e.path.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -978,7 +1037,7 @@ impl Infoscope {
                 }
             }
         }
-        draw_bar(c, ctx.tm, p, self.found.scroll, self.hits.len(), list_rows() - 1, 1, self.sb_drag);
+        draw_bar(c, ctx.tm, p, self.found.scroll, self.hits.len(), list_rows() - SEARCH_FIRST, SEARCH_FIRST, self.sb_drag);
     }
 
     fn draw_not_yet(c: &mut Canvas, p: &Paint, ctx: &Ctx, lines: &[&'static str]) {
@@ -1001,6 +1060,9 @@ impl LauncherApp for Infoscope {
 
     fn help(&self) -> Vec<(String, String)> {
         let k = |a: &str, b: &str| (a.to_string(), b.to_string());
+        if self.on_strip() {
+            return vec![k("Return", "Go in"), k("Left / Right", "Choose a tab"), k("1 - 4", "News, Search, Nearby, Inbox")];
+        }
         let mut v = vec![k("Tab / Shift+Tab", "Next / previous tab"), k("Ctrl+F", "Search")];
         if !self.typing() {
             v.push(k("1 - 4", "News, Search, Nearby, Inbox"));
@@ -1010,7 +1072,8 @@ impl LauncherApp for Infoscope {
             (NEWS, NewsView::Article) => vec![k("Up / Down", "Scroll"), k("Space", "Next page")],
             (NEWS, NewsView::Feeds) => vec![k("Up / Down", "Choose a row"), k("Return", "Add feed..."), k("Backspace", "Remove feed")],
             (NEWS, NewsView::AddFeed) => vec![k("Return", "Add feed...")],
-            (SEARCH, _) => vec![k("Letters", "Type to search"), k("Up / Down", "Choose a row"), k("Return", "Open")],
+            (SEARCH, _) if self.search_typing => vec![k("Letters", "Type to search"), k("Up / Down", "Choose a row"), k("Return", "Open"), k("Esc", "Stop typing")],
+            (SEARCH, _) => vec![k("Return", "Start typing")],
             _ => vec![],
         });
         v
@@ -1070,10 +1133,30 @@ impl LauncherApp for Infoscope {
         let shift = mods.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
         if key == Keycode::F && ctrl {
             self.set_channel(SEARCH);
+            self.search_typing = true;
+            self.in_page = true;
             return AppAction::None;
         }
         if key == Keycode::Tab {
             self.cycle(if shift { -1 } else { 1 });
+            return AppAction::None;
+        }
+        if self.on_strip() {
+            match arrow_alias(key) {
+                Keycode::Left => self.cycle(-1),
+                Keycode::Right => self.cycle(1),
+                Keycode::Num1 => self.set_channel(NEWS),
+                Keycode::Num2 => self.set_channel(SEARCH),
+                Keycode::Num3 => self.set_channel(NEARBY),
+                Keycode::Num4 => self.set_channel(INBOX),
+                // Return on Search goes straight to typing (inside, Return would start it anyway).
+                Keycode::Return | Keycode::KpEnter => {
+                    self.in_page = true;
+                    self.search_typing = self.channel == SEARCH;
+                }
+                Keycode::Down => self.in_page = true,
+                _ => self.dirty = false,
+            }
             return AppAction::None;
         }
         if self.typing() {
@@ -1094,8 +1177,11 @@ impl LauncherApp for Infoscope {
             return AppAction::None;
         }
         match arrow_alias(key) {
+            // One step back; with nothing left to go back from, out to the tab strip.
             Keycode::Escape => {
-                self.back();
+                if !self.back() {
+                    self.in_page = false;
+                }
             }
             Keycode::Return | Keycode::KpEnter => return self.activate(),
             Keycode::PageUp => self.move_sel(-(list_rows() as isize - 1)),
@@ -1105,8 +1191,6 @@ impl LauncherApp for Infoscope {
             Keycode::End if self.view == NewsView::Article && self.channel == NEWS => self.art_scroll = self.art_max(),
             Keycode::Up => self.move_sel(-1),
             Keycode::Down => self.move_sel(1),
-            Keycode::Left => self.cycle(-1),
-            Keycode::Right => self.cycle(1),
             Keycode::Num1 => self.set_channel(NEWS),
             Keycode::Num2 => self.set_channel(SEARCH),
             Keycode::Num3 => self.set_channel(NEARBY),
@@ -1166,7 +1250,7 @@ impl LauncherApp for Infoscope {
                     (NEWS, NewsView::Items) => (&mut self.items, self.cache.items.len(), 0),
                     (NEWS, NewsView::Feeds) => (&mut self.feeds, self.subs.feeds.len() + 1, 0),
                     (NEWS, NewsView::Article) => return AppAction::None,
-                    (SEARCH, _) if row >= 1 => (&mut self.found, self.hits.len(), 1),
+                    (SEARCH, _) if row >= SEARCH_FIRST => (&mut self.found, self.hits.len(), SEARCH_FIRST),
                     _ => return AppAction::None,
                 };
                 if row >= list_rows() || row < first {
@@ -1199,6 +1283,9 @@ impl LauncherApp for Infoscope {
 
     fn tick(&mut self, ctx: &Ctx) -> bool {
         let mut changed = std::mem::take(&mut self.dirty);
+        if self.drew_busy.get() {
+            changed |= widgets::busy_tick(&mut self.busy_step);
+        }
         changed |= self.poll(ctx.now.timestamp());
         changed |= self.poll_articles(ctx.now.timestamp());
         // The opening slide starts with the first frame drawn (the host's zoom plays before it).
@@ -1219,6 +1306,7 @@ impl LauncherApp for Infoscope {
 
     fn draw(&mut self, c: &mut Canvas, _assets: &mut AssetStore, ctx: &Ctx) {
         let p = paint(ctx);
+        self.drew_busy.set(false);
         ui::fill_rect(c, chrome::app_rect(), p.face);
         self.layout_article(ctx.fs);
         self.draw_tabs(c, ctx);
@@ -1246,7 +1334,7 @@ impl Infoscope {
     /// One page under the tab strip, drawn with `p.ox` as its shift.
     fn draw_page(&self, c: &mut Canvas, p: &Paint, ctx: &Ctx, page: PageKey) {
         if let Some(note) = page.note {
-            centered(c, ctx.fs, p, text_y(p.row(3)), tr(note), p.muted);
+            self.draw_note(c, ctx, p, 3, note);
             return;
         }
         match page.channel {
@@ -1310,6 +1398,13 @@ mod tests {
         let d = std::env::temp_dir().join(format!("infoscope-app-{dir}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         Infoscope::new(Store { dir: Some(d) }, None, true)
+    }
+
+    fn with_ctx<R>(f: impl FnOnce(&Ctx) -> R) -> R {
+        let fs = crate::font::FontSystem::new();
+        let tm = crate::theme::ThemeManager::new(crate::theme::Theme::load_from_yaml("assets/themes/theme-paper.yaml").unwrap());
+        let sys = crate::system::mock::MockBackend::new();
+        f(&Ctx { fs: &fs, tm: &tm, sys: &sys, now: chrono::Local::now() })
     }
 
     fn wait(a: &mut Infoscope) {
@@ -1465,7 +1560,11 @@ mod tests {
     fn search_lists_files_then_the_web_row() {
         let mut a = app("search");
         a.index = Some(vec![]);
-        a.channel = SEARCH;
+        // Coming to Search does not type; Return starts typing.
+        a.set_channel(SEARCH);
+        assert!(!a.typing(), "the tab alone does not take the keys");
+        a.activate();
+        assert!(a.typing());
         a.query = LineEdit::new("lighthouse");
         a.update_hits();
         assert_eq!(a.hits, [Hit::Web]);
@@ -1473,8 +1572,32 @@ mod tests {
         assert!(a.back());
         assert!(a.hits.is_empty());
         assert_eq!(a.channel, SEARCH, "the first Esc only clears the query");
-        assert!(a.back(), "Esc on an empty search field leaves it");
-        assert_eq!(a.channel, NEWS);
+        assert!(a.back(), "the next stops typing");
+        assert!(!a.typing() && a.channel == SEARCH);
+        assert!(!a.back(), "the next has nothing left to go back from: out to the tab strip");
+        assert_eq!(a.channel, SEARCH);
+    }
+
+    #[test]
+    fn it_opens_on_the_tab_strip_and_return_goes_in() {
+        let mut a = app("strip");
+        with_ctx(|ctx| {
+            assert!(a.on_strip());
+            a.key(Keycode::C, Mod::NOMOD, false, ctx);
+            assert_eq!(a.channel, SEARCH, "C (Right) moves along the strip");
+            assert!(!a.typing(), "and does not type");
+            a.key(Keycode::Return, Mod::NOMOD, false, ctx);
+            assert!(a.typing() && !a.on_strip(), "Return on Search goes straight to typing");
+            a.key(Keycode::Escape, Mod::NOMOD, false, ctx);
+            a.key(Keycode::Escape, Mod::NOMOD, false, ctx);
+            assert!(a.on_strip() && a.channel == SEARCH, "Esc steps back out to the strip");
+            a.key(Keycode::Z, Mod::NOMOD, false, ctx);
+            a.key(Keycode::X, Mod::NOMOD, false, ctx);
+            assert!(a.channel == NEWS && !a.on_strip(), "X (Down) goes into News");
+            a.key(Keycode::C, Mod::NOMOD, false, ctx);
+            assert_eq!(a.channel, NEWS, "inside, Right is not a tab key");
+        });
+        let _ = std::fs::remove_dir_all(a.store.dir.clone().unwrap());
     }
 
     #[test]

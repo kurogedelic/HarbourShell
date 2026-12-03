@@ -436,7 +436,9 @@ impl LauncherApp for ImageViewer {
         grid::draw_app_frame(c, grid::app_frame().y(), ink, None);
 
         if self.files.is_empty() {
-            fs.draw_text(c, grid::MARGIN + 6, grid::BAR_H + grid::MARGIN + 4, &crate::launcher::i18n::tr_s(&format!("No pictures in {}", crate::launcher::fileops::tilde(&crate::launcher::fileops::user_dir(crate::launcher::fileops::UserDir::Pictures)))), faint);
+            // Why it is empty (ink), then what to do (faint), as every empty page says it.
+            fs.draw_text(c, grid::MARGIN + 6, grid::BAR_H + grid::MARGIN + 4, &crate::launcher::i18n::tr_s(&format!("No pictures in {}", crate::launcher::fileops::tilde(&crate::launcher::fileops::user_dir(crate::launcher::fileops::UserDir::Pictures)))), ink);
+            fs.draw_text(c, grid::MARGIN + 6, grid::BAR_H + grid::MARGIN + 4 + grid::ROW_H, &crate::launcher::i18n::tr_s("Camera photos and screenshots go there."), faint);
             return;
         }
         if self.pic.is_none() {

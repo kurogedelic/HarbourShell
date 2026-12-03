@@ -12,7 +12,7 @@ Binary: `harbour-shell` (Rust + SDL2). Not part of the web build.
 ```sh
 # 1. user-level install, no sudo (what this repo's tools do)
 colima start                                              # Docker must be running, or the build fails
-./tools_build_arm64.sh && ./tools_make_bundle.sh          # on the Mac
+packaging/build_arm64.sh && packaging/make_bundle.sh          # on the Mac
 tar cf - -C dist/bundle . | ssh pi@<device> 'mkdir -p ~/harbour-bundle && tar xf - -C ~/harbour-bundle && sh ~/harbour-bundle/install_user.sh ~/harbour-bundle'
 ssh pi@<device> 'systemctl --user restart harbour-shell.service'   # `harbourctl try` does not restart a running Harbour
 
@@ -31,7 +31,7 @@ starts, so with Harbour alone the logo stays in front of Harbour. `install_syste
 `harbour-splash-release.service`, which stops `fb_load` as soon as Harbour is running.
 The same script also gives the next boot Harbour's own picture (`boot/splash.bmp`, made by `src/bin/boot_splash.rs` from `assets/images/splash.png` plus the version and "for M5Stack Cardputer Zero"): it adds a drop-in `fb_load.service.d/harbour.conf` that passes the BMP to `fb_load`. `sudo sh install_system.sh uninstall-splash` brings the built-in M5 logo back.
 
-System-wide package: `./tools_build_arm64.sh && packaging/build_deb.sh` -> `dist/arm64/harbour-shell_<ver>_arm64.deb`
+System-wide package: `packaging/build_arm64.sh && packaging/build_deb.sh` -> `dist/arm64/harbour-shell_<ver>_arm64.deb`
 (`sudo dpkg -i`; it installs the unit and `harbourctl` but enables nothing).
 
 ### Safety net

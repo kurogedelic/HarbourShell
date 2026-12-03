@@ -51,6 +51,17 @@ pub struct InstallReq {
 }
 
 impl InstallReq {
+    /// The command a user would type for it ("sudo apt install i2c-tools"); None for a job that
+    /// is not an apt one.
+    pub fn command_line(&self) -> Option<String> {
+        match &self.job {
+            Job::Apt(p) => Some(format!("sudo apt install {}", p.join(" "))),
+            Job::AptRemove(p) => Some(format!("sudo apt remove {}", p.join(" "))),
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+
     pub fn apt(pkgs: &[&str], why: &str) -> Self {
         Self { job: Job::Apt(pkgs.iter().map(|s| s.to_string()).collect()), why: why.into() }
     }
@@ -352,7 +363,8 @@ fn is_root() -> bool {
 
 /// Where `ime_install.sh` is: the installed package, the bundle next to the binary, the source tree.
 fn ime_script() -> Option<PathBuf> {
-    let mut v = vec![PathBuf::from("/usr/share/harbour-shell/ime_install.sh")];
+    // The data folder first (the working folder of an installed Harbour), then the installs.
+    let mut v = vec![PathBuf::from("ime_install.sh"), PathBuf::from("/usr/share/harbour-shell/ime_install.sh"), PathBuf::from("/usr/share/harbour/ime_install.sh")];
     if let Ok(exe) = std::env::current_exe() {
         if let Some(d) = exe.parent() {
             v.push(d.join("ime_install.sh"));

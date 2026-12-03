@@ -736,7 +736,9 @@ impl LauncherApp for Files {
             fs.draw_text(c, bar.right() - w - 6, bar.y() + 1, &tag, faint);
             path_w -= w + 8;
         }
-        let shown = chrome::fit_text(fs, &self.dir.to_string_lossy(), path_w);
+        // "~/Documents/work": the home folder short, and the end of a long path kept (the folder
+        // you are in matters more than where it starts).
+        let shown = chrome::fit_text_end(fs, &crate::launcher::fileops::tilde(&self.dir), path_w);
         fs.draw_text(c, bar.x() + 6, bar.y() + 1, &shown, ink);
         widgets::draw_row_rule(c, tm, bar);
         ui::draw_rect(c, bar, line);

@@ -8,10 +8,13 @@ use super::telemetry::{CpuTimes, MemInfo, NetCounters, PowerInfo, Telemetry};
 use super::{Ap, Backend, Battery, BtDevice, ExtPort, SysInfo, WifiStatus, R};
 
 struct State {
+    /// "Open Harbour at startup".
+    boot_harbour: bool,
     brightness: u32,
     volume: u8,
     muted: bool,
     wifi_on: bool,
+    powersave: bool,
     ssid: Option<String>,
     bt_on: bool,
     grove: bool,
@@ -34,10 +37,12 @@ impl MockBackend {
     pub fn new() -> Self {
         Self {
             s: Mutex::new(State {
+                boot_harbour: false,
                 brightness: 80,
                 volume: 30,
                 muted: false,
                 wifi_on: true,
+                powersave: true,
                 ssid: Some("Harbour Cafe".into()),
                 bt_on: true,
                 grove: false,
@@ -93,7 +98,12 @@ impl Backend for MockBackend {
             signal: (s.wifi_on && s.ssid.is_some()).then_some(72),
             dns: if s.wifi_on && s.ssid.is_some() { vec!["192.168.3.1".to_string()] } else { vec![] },
             gateway: (s.wifi_on && s.ssid.is_some()).then(|| "192.168.3.1".to_string()),
+            powersave: (s.wifi_on && s.ssid.is_some()).then_some(s.powersave),
         }
+    }
+    fn set_wifi_powersave(&self, on: bool) -> R<()> {
+        self.s.lock().unwrap().powersave = on;
+        Ok(())
     }
     fn wifi_set_radio(&self, on: bool) -> R<()> {
         self.s.lock().unwrap().wifi_on = on;
@@ -294,5 +304,12 @@ impl Backend for MockBackend {
     }
     fn switch_to_official_launcher(&self) -> R<()> {
         Err("mock: not available".into())
+    }
+    fn harbour_at_boot(&self) -> Option<bool> {
+        Some(self.s.lock().unwrap().boot_harbour)
+    }
+    fn set_harbour_at_boot(&self, on: bool) -> R<()> {
+        self.s.lock().unwrap().boot_harbour = on;
+        Ok(())
     }
 }

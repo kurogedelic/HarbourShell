@@ -12,6 +12,11 @@ harbourctl official   # back to the official launcher
 harbourctl enable     # Harbour at boot (undo: harbourctl disable)
 ```
 
+The same switch is in Harbour itself: Settings > System > "Open Harbour at startup". It asks
+before turning on, and turning it off brings the official launcher back at the next start. The
+official launcher is never removed; if Harbour fails at startup, the official launcher starts. From
+ssh: `systemctl --user disable harbour-shell; systemctl --user enable APPLaunch`.
+
 ## 2. Keys you need
 
 | Key | What it does |
@@ -65,7 +70,11 @@ A small spreadsheet. Move with the arrows; **Return** (or **F2**) edits a cell; 
 
 ## 6. Interceptor: the network side
 
-Interceptor looks at the wireless and network side. It only **observes**: it does not capture other people's traffic. Switch tabs with Left / Right.
+Interceptor looks at the wireless and network side. It only **observes**: it does not capture other people's traffic. It opens on four tools: **Network** (ETH, LAN, Ping, Link), **Wireless** (Wi-Fi, BT, BLE, IR), **Signals** (OSC) and **Capture** (this device's own connections and open ports). Choose one with Left / Right and press Return (or press its number, 1-4). A tool opens on its tabs, the chosen one drawn solid: Left / Right or a number choose a tab, and Return (or Down) goes into it. Inside, the page has the keys and **Tab** moves to the next tab. **Esc** steps back out: from the page to the tabs, from the tabs to the tools. Next time the app opens in the tool and tab you used last. When something keeps going in a tool (a ping, a scan, a sensor log), the top screen says so on its last row: press Down, then Return, to go straight there.
+
+The keys of the screen in front are always at its foot. They mean the same on every tab: **Return** does the tab's main thing, **N** goes to the next source (interface, port, bus, target), **R** scans again, **V** switches the view, **L** starts or stops logging, **P** pings a device, **Space** pauses the screen (nothing is lost meanwhile), **Del** clears what the tab shows. Help (Harbour menu) lists them all. Other apps show their keys the same way when you stop for a moment: the row slides up and goes away at the next key. Settings > Display > Key hints chooses "After a pause" (the default), "Always" or "Off" (which also gives Interceptor, Devices and MIDI their footer row back). A mark at the right end of the tabs tells what the tab is doing: two bars when paused, a dot while logging, a triangle while a run goes on. A double click on a row opens it, like Return. On any list, **/** finds a row as you type (Up / Down: the next match, Return keeps it, Esc goes back) and **S** saves the list as a CSV file in Documents.
+
+**Return** on a Wi-Fi network, a Bluetooth or BLE device or a USB device opens its card, like a LAN device's: what is known on the left, what you can do on the right (channel load, connect / disconnect, open a USB serial device in Serial).
 
 **Wi-Fi** lists the networks around you with signal, channel band and security. The one you are on is marked.
 
@@ -75,24 +84,38 @@ Interceptor looks at the wireless and network side. It only **observes**: it doe
 
 <p><img src="screenshots/guide/en-lan-notice.png" width="320" alt="First use notice"> <img src="screenshots/guide/en-lan-lan.png" width="320" alt="LAN tab"></p>
 
-- **Return** on a device checks its open ports (a short list of common ones, 1-1024, or a range you type).
-- **P** pings the device and opens the Ping tab for it.
-- **Esc** cancels a running scan.
+- **Return** opens a device's card: what is known of it on the left, what you can do with it on the right. Choose with Up / Down and press Return:
+  - **Check ports**: which ports are open. **N** picks which ports: a short list of common ones, 1-1024, or a range you type.
+  - **Ping**: opens the Ping tab for the device, already running.
+  - **Watch in Link**: logs the device's response time in the Link tab.
+  - **Wake on LAN**: sends one wake-up packet to the device (the only thing sent to a device you did not ask to check).
+  - **Name it**: a name of your own, kept for the next scans.
+  - After Ping or Link, **Esc** comes back to the card.
+- **P** pings the device from the list or the card.
+- **R** scans again; **Esc** cancels a running scan.
 - It only scans your own local network (private addresses), a few probes at a time. Public addresses and other networks are refused.
 
-**Ping** measures the round trip to the router, the DNS server, or an address you pick: count, loss, min / avg / max, and a graph. **Return** starts it.
+**Ping** measures the round trip to the router, the DNS server, 1.1.1.1, or a LAN device: count, loss, average, range, and a graph. **N** picks the target, **Return** starts it. **T** lets you type any address (a name such as `nas.local`, or an IP); Return pings it at once. The last five addresses you typed or pinged from LAN stay among the targets of **N** and in the menu.
 
-<p><img src="screenshots/guide/en-ping-ping.png" width="320" alt="Ping tab"></p>
+<p><img src="screenshots/guide/en-lan-card.png" width="320" alt="A device card"></p>
 
-**Link** logs signal and response time over a few minutes; **BT** and **BLE** list Bluetooth devices.
+<p><img src="screenshots/guide/en-ping-ping.png" width="320" alt="Ping tab"> <img src="screenshots/guide/en-ping-typing.png" width="320" alt="Typing an address"></p>
+
+**Link** logs signal and response time (of the router, or of a device you watch) over a few minutes; **BT** and **BLE** list Bluetooth devices with their maker.
+
+**IR** reads the remote you point at the receiver: NEC, Samsung, Sony, Philips RC5 / RC6 and Panasonic codes, and names the button from a table of about 50,000 codes (Flipper-IRDB), for example "Power  LG TV". An air conditioner's frame says its state ("Mitsubishi AC  on  dry  24°C  fan 2"). "IR: update the tables (internet)" in the menu fetches newer tables from Harbour's repository, only when you choose it; "IR: back to the built-in tables" undoes it. A remote it does not name? See [Add your remote](CONTRIBUTING-DATA.md).
 
 ## 7. Devices: the wired side
 
-The **Devices** app (icon: a bundle of cables) shows what is plugged in or wired to the Cardputer: a tree of devices by category, then tabs for USB, Serial, I2C, GPIO, 1-Wire, Grove and a sensor log you can save as a CSV (open it in Graph).
+The **Devices** app (icon: a bundle of cables) shows what is plugged in or wired to the Cardputer. It works like Interceptor, with four tools: **Devices** (a tree of devices by category, USB), **Ports** (Serial, I2C, GPIO, 1-Wire, Grove), **Sensors** (a sensor log saved as a CSV with **L**; **G** opens it in Graph) and **Audio** (not built yet).
 
 <p><img src="screenshots/guide/en-devices-devices.png" width="320" alt="Devices"></p>
 
+**I2C** names what may answer at each address, M5 Units first ("ENV III / ENV IV Unit +1"); **Return** shows every candidate. On **I2C** and **1-Wire**, **L** on a device starts logging it in Sensor; an ENV Unit's SHT sensor is logged as a temperature (°C), a CO2 Unit's SCD4x as CO2 (ppm) and a BMP280 / BME280 (ENV II / IV, BPS Unit) as pressure (hPa). Esc comes back.
+
 Some tabs need a package (`i2c-tools`, `gpiod`); the app offers to install it and asks for your password when apt needs it.
+
+MIDI has its own app, **MIDI**: **Listen** shows incoming messages, **Connect** lists the ALSA MIDI ports. **Play** and **Library** are not built yet.
 
 ## 8. Lock screen
 

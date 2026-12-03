@@ -22,6 +22,9 @@ pub(super) enum SensorSrc {
     Gpio(String, u32),
     /// i2c bus name (`i2c-1`) and address: the byte the device offers (`i2cget -y bus addr`).
     I2c(String, u8),
+    /// A chip Harbour reads real values from (SHT temperature, SCD4x CO2, BMP280 pressure) on
+    /// that bus and address.
+    Chip(String, u8, i2cdb::Chip),
     /// Synthetic values (mock backend).
     Demo,
 }
@@ -30,6 +33,7 @@ impl SensorSrc {
     pub fn unit(&self) -> &'static str {
         match self {
             SensorSrc::W1(_) | SensorSrc::Demo => "C",
+            SensorSrc::Chip(_, _, c) => c.unit(),
             _ => "",
         }
     }
@@ -116,8 +120,66 @@ fn read_source(src: &SensorSrc, stop: &AtomicBool, pid: &AtomicI32) -> Option<f3
             let n = bus.trim_start_matches("i2c-");
             parse_i2cget(&run_capture("i2cget", &["-y", n, &format!("0x{addr:02x}")])?)
         }
+        SensorSrc::Chip(bus, addr, chip) => {
+            let n = bus.trim_start_matches("i2c-");
+            match chip {
+                i2cdb::Chip::Sht => read_sht(n, *addr),
+                i2cdb::Chip::Scd4x => read_scd4x(n, *addr),
+                i2cdb::Chip::Bmp280 => read_bmp280(n, *addr),
+            }
+        }
         SensorSrc::Demo => None,
     }
+}
+
+/// One SHT measurement: the SHT3x single shot (0x2400) first, then the SHT4x one (0xFD); the
+/// answer whose CRCs hold is the temperature.
+fn read_sht(bus: &str, addr: u8) -> Option<f32> {
+    let a = format!("@0x{addr:02x}");
+    for (cmd, sht4) in [(vec!["0x24", "0x00"], false), (vec!["0xfd"], true)] {
+        let w = format!("w{}{a}", cmd.len());
+        let mut args = vec!["-y", bus, &w];
+        args.extend(cmd.iter().copied());
+        if run_capture("i2ctransfer", &args).is_none() {
+            continue;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        let r = format!("r6{a}");
+        let bytes = i2cdb::parse_bytes(&run_capture("i2ctransfer", &["-y", bus, &r])?);
+        if let Some((t, _)) = i2cdb::sht_values(&bytes, sht4) {
+            return Some(t);
+        }
+    }
+    None
+}
+
+/// One SCD4x reading: start periodic measurement (refused, harmlessly, when it already runs),
+/// then "read measurement". The first reading comes about 5 s after the start.
+fn read_scd4x(bus: &str, addr: u8) -> Option<f32> {
+    let a = format!("@0x{addr:02x}");
+    let _ = run_capture("i2ctransfer", &["-y", bus, &format!("w2{a}"), "0x21", "0xb1"]);
+    std::thread::sleep(Duration::from_millis(2));
+    run_capture("i2ctransfer", &["-y", bus, &format!("w2{a}"), "0xec", "0x05"])?;
+    std::thread::sleep(Duration::from_millis(2));
+    let b = i2cdb::parse_bytes(&run_capture("i2ctransfer", &["-y", bus, &format!("r9{a}")])?);
+    i2cdb::scd4x_values(&b).map(|(co2, _, _)| co2 as f32)
+}
+
+/// One BMP280 / BME280 reading: its id (0x58 / 0x60), the calibration, a forced measurement,
+/// then pressure in hPa.
+fn read_bmp280(bus: &str, addr: u8) -> Option<f32> {
+    let a = format!("@0x{addr:02x}");
+    let rd = |reg: &str, n: usize| run_capture("i2ctransfer", &["-y", bus, &format!("w1{a}"), reg, &format!("r{n}")]).map(|t| i2cdb::parse_bytes(&t));
+    let id = rd("0xd0", 1)?;
+    if !matches!(id.first(), Some(0x58) | Some(0x60)) {
+        return None;
+    }
+    let cal = i2cdb::bmp_cal(&rd("0x88", 24)?)?;
+    // ctrl_meas: temperature and pressure x1, forced mode.
+    run_capture("i2ctransfer", &["-y", bus, &format!("w2{a}"), "0xf4", "0x25"])?;
+    std::thread::sleep(Duration::from_millis(12));
+    let (adc_t, adc_p) = i2cdb::bmp_raw(&rd("0xf7", 6)?)?;
+    i2cdb::bmp_compensate(&cal, adc_t, adc_p).map(|(_, pa)| ((pa / 100.0) * 100.0).round() as f32 / 100.0)
 }
 
 pub(super) fn start_sensor(tx: Sender<Ev>, src: SensorSrc, every: u64, run: u32) -> Worker {
@@ -165,7 +227,13 @@ impl Interceptor {
             }
         }
         if let Some(bus) = self.ports.i2c.buses.get(self.ports.i2c.bus) {
-            for (addr, _) in &self.ports.i2c.found {
+            // A temperature sensor first: a real value is worth more than a raw byte.
+            for (addr, _) in self.ports.i2c.found.iter().filter(|(_, used)| !used) {
+                if let Some(c) = i2cdb::Chip::at(*addr) {
+                    v.push((format!("{} {bus} 0x{addr:02x}", c.label()), SensorSrc::Chip(bus.clone(), *addr, c)));
+                }
+            }
+            for (addr, _) in self.ports.i2c.found.iter().filter(|(_, used)| !used) {
                 v.push((format!("I2C {bus} 0x{addr:02x}"), SensorSrc::I2c(bus.clone(), *addr)));
             }
         }
@@ -177,7 +245,50 @@ impl Interceptor {
         v
     }
 
-    fn sensor_current(&self) -> Option<(String, SensorSrc)> {
+    /// The Sensor source of the row chosen on the I2C or 1-Wire page (None: not a sensor).
+    pub(super) fn sensor_src_of_selected(&self) -> Option<SensorSrc> {
+        match self.page {
+            PAGE_I2C => {
+                let bus = self.ports.i2c.buses.get(self.ports.i2c.bus)?;
+                // A device the kernel drives is busy: Harbour cannot read it.
+                let (addr, _) = self.ports.i2c.found.get(self.cur[PAGE_I2C]).filter(|(_, used)| !used)?;
+                Some(match i2cdb::Chip::at(*addr) {
+                    Some(c) => SensorSrc::Chip(bus.clone(), *addr, c),
+                    None => SensorSrc::I2c(bus.clone(), *addr),
+                })
+            }
+            PAGE_W1 => {
+                let d = self.ports.w1.as_ref().ok()?.get(self.cur[PAGE_W1])?;
+                d.temp_mc.is_some().then(|| SensorSrc::W1(d.id.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// L on I2C / 1-Wire: the chosen device becomes Sensor's source and the Sensor page opens
+    /// (Esc comes back). true when it is a source Sensor can read.
+    pub(super) fn sensor_select_selected(&mut self) -> bool {
+        let Some(src) = self.sensor_src_of_selected() else { return false };
+        let Some(i) = self.sensor_sources().iter().position(|(_, s)| *s == src) else { return false };
+        let from = self.page;
+        if self.sensor.running && self.sensor.src_idx != i {
+            self.sensor.running = false;
+            self.sensor_worker = None;
+        }
+        self.sensor.src_idx = i;
+        self.set_page(PAGE_SENSOR);
+        self.back_to = Some(from);
+        true
+    }
+
+    /// The same, and logging starts at once.
+    pub(super) fn sensor_log_selected(&mut self, ctx: &Ctx) {
+        if self.sensor_select_selected() && !self.sensor.running {
+            self.sensor_toggle(ctx);
+        }
+    }
+
+    pub(super) fn sensor_current(&self) -> Option<(String, SensorSrc)> {
         let all = self.sensor_sources();
         let i = self.sensor.src_idx.min(all.len().saturating_sub(1));
         all.into_iter().nth(i)
@@ -217,6 +328,19 @@ impl Interceptor {
         } else {
             self.sensor_worker = Some(start_sensor(self.tx.clone(), src, every, self.sensor.run));
         }
+    }
+
+    /// N: the next sensor (a run in progress stops: its CSV is of one sensor).
+    pub(super) fn sensor_next_source(&mut self) {
+        let n = self.sensor_sources().len().max(1);
+        self.sensor.src_idx = (self.sensor.src_idx + 1) % n;
+        self.sensor_stop();
+    }
+
+    /// The next sampling interval (menu; a run in progress stops: its CSV has one interval).
+    pub(super) fn sensor_next_interval(&mut self) {
+        self.sensor.every_idx = (self.sensor.every_idx + 1) % SENSOR_EVERY.len();
+        self.sensor_stop();
     }
 
     pub(super) fn sensor_stop(&mut self) {
@@ -280,7 +404,7 @@ impl Interceptor {
         } else if sv.count > 0 {
             "stopped".to_string()
         } else {
-            "Return: start".to_string()
+            "ready".to_string()
         };
         let name = cur.as_ref().map_or_else(|| "-".to_string(), |(l, _)| l.clone());
         let file = sv.file.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "-".into());
@@ -289,12 +413,15 @@ impl Interceptor {
             ("Every", format!("{} s", sv.every())),
             ("Samples", format!("{}", sv.count)),
             ("Last", sv.samples.back().and_then(|s| s.1).map_or_else(|| "-".into(), fmt)),
-            ("Min", vals.iter().copied().reduce(f32::min).map_or_else(|| "-".into(), fmt)),
             ("Avg", if vals.is_empty() { "-".into() } else { fmt(vals.iter().sum::<f32>() / vals.len() as f32) }),
-            ("Max", vals.iter().copied().reduce(f32::max).map_or_else(|| "-".into(), fmt)),
+            // One row for both (the footer of keys takes the body's last row).
+            ("Range", match (vals.iter().copied().reduce(f32::min), vals.iter().copied().reduce(f32::max)) {
+                (Some(lo), Some(hi)) => format!("{} / {}", fmt(lo), fmt(hi)),
+                _ => "-".into(),
+            }),
             ("File", file),
         ];
-        for (i, (k, v)) in rows.iter().enumerate() {
+        for (i, (k, v)) in rows.iter().enumerate().take(body_rows() as usize) {
             let mut row = row_rect(i as i32);
             row.set_width(ETH_COL_W as u32);
             zebra(c, p, row, i);

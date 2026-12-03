@@ -1,13 +1,26 @@
 # Harbour Shell
 
-A home screen and app set for the **M5Stack Cardputer Zero**.
+**A small, whole computer for the M5Stack Cardputer Zero.** A desk, files, settings and a toolbox
+of apps, drawn in 1-bit dots for its 320 × 170 screen and run from its keyboard.
+
+[日本語](README.ja.md)
+
+- **Make things:** Paint, Text Editor, Sheet, Calendar, Calculator, Graph, Voice Memo, Camera, with
+  Japanese input.
+- **Look at what is around you:** your Wi-Fi, the devices on your LAN, Bluetooth, and the hardware
+  in your hand. Point a remote at it and it names the button (`Mitsubishi AC  on  dry  24°C`); plug
+  a Grove Unit in and it says which chip answered. Interceptor only listens and looks;
+  it is a tool for your own network and your own devices.
+- **Learn it as you go:** stop for a moment and the keys you can press slide in at the bottom.
 
 **[Try it in your browser](https://kurogedelic.github.io/HarbourShell/)**: the desk with Paint, Calendar, Sheet, Text Editor, Files and more. Add [`?size=320x170`](https://kurogedelic.github.io/HarbourShell/?size=320x170) to see the Cardputer Zero's own screen. Apps that need the network, a terminal or a camera stay on the device.
+
+<p><img src="docs/screenshots/tour.gif" width="640" alt="Opening Devices > Audio: choosing a tab, going in, changing the pitch with K"></p>
 
 <p><img src="docs/screenshots/home.png" width="320" alt="Home"> <img src="docs/screenshots/settings.png" width="320" alt="Settings"></p>
 <p><img src="docs/screenshots/radio.png" width="320" alt="Radio"> <img src="docs/screenshots/infoscope.png" width="320" alt="Infoscope"></p>
 <p><img src="docs/screenshots/worldclock.png" width="320" alt="World Clock"> <img src="docs/screenshots/lock.png" width="320" alt="Lock screen"></p>
-<p><img src="docs/screenshots/paint.png" width="320" alt="Paint"> <img src="docs/screenshots/camera.png" width="320" alt="Camera"></p>
+<p><img src="docs/screenshots/audio.png" width="320" alt="Devices: Audio"> <img src="docs/screenshots/camera.png" width="320" alt="Camera"></p>
 <p><img src="docs/screenshots/interceptor.png" width="320" alt="Interceptor"> <img src="docs/screenshots/calculator.png" width="320" alt="Calculator"></p>
 
 ## Install
@@ -18,13 +31,15 @@ On the Cardputer Zero:
 curl -fsSL https://raw.githubusercontent.com/kurogedelic/HarbourShell/main/install.sh | sh
 ```
 
-Back to the official launcher at any time: `harbourctl official`.
+Back to the official launcher at any time: `harbourctl official`. The official launcher is never
+removed; Settings > System > "Open Harbour at startup" chooses which one opens when you switch on.
 
 ## More
 
 - [Wiki](https://github.com/kurogedelic/HarbourShell/wiki): keys, apps, settings, Japanese input, troubleshooting
 - [Guide with pictures](docs/GUIDE.md) ([日本語](docs/GUIDE.ja.md)): keys, Settings, Japanese input, Sheet, Interceptor, Devices
 - [Building from source](docs/HARBOUR-SHELL.md)
+- [Add your remote or your Unit](docs/CONTRIBUTING-DATA.md): the IR and I2C tables anyone can add to
 
 ## License
 

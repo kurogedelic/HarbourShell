@@ -79,3 +79,67 @@ pub fn subsec_millis() -> u32 {
     }
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_millis())
 }
+
+// ---- App mode (started from the official launcher) -------------------------------------------
+//
+// `harbour-shell --app` (the store package's .desktop entry): Harbour runs as one app of APPLaunch
+// instead of replacing it. "Switch to the official launcher" then simply quits (APPLaunch is
+// waiting underneath), and nothing asks for a password: an install request says which command to
+// run instead.
+
+static APP_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_app_mode(on: bool) {
+    APP_MODE.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Started from the official launcher (`--app`).
+pub fn app_mode() -> bool {
+    APP_MODE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Leave the main loop at the next frame (app mode's way back to the official launcher).
+pub fn request_quit() {
+    QUIT.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn quit_requested() -> bool {
+    QUIT.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The folder with `assets/` for an installed binary that was started without `HARBOUR_ROOT`
+/// (APPLaunch starts apps in the home folder): next to the binary's `share/<name>`
+/// (`/usr/bin/harbour` -> `/usr/share/harbour`), the bundle above the binary
+/// (`/usr/share/harbour-shell/bin/harbour-shell`), or the usual install folders.
+pub fn find_root(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let name = exe.file_name()?;
+    let dir = exe.parent()?;
+    let candidates = [
+        dir.join("../share").join(name),
+        dir.join(".."),
+        std::path::PathBuf::from("/usr/share/harbour"),
+        std::path::PathBuf::from("/usr/share/harbour-shell"),
+    ];
+    candidates.into_iter().find(|c| c.join("assets").is_dir())
+}
+
+#[cfg(test)]
+mod app_mode_tests {
+    #[test]
+    fn the_root_is_found_from_the_binary() {
+        let t = std::env::temp_dir().join(format!("harbour-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        // The store layout: /usr/bin/harbour and /usr/share/harbour/assets.
+        std::fs::create_dir_all(t.join("usr/bin")).unwrap();
+        std::fs::create_dir_all(t.join("usr/share/harbour/assets")).unwrap();
+        let r = super::find_root(&t.join("usr/bin/harbour")).unwrap();
+        assert!(r.ends_with("share/harbour"), "{r:?}");
+        // The GitHub package: the binary in the bundle's bin/.
+        std::fs::create_dir_all(t.join("opt/hs/bin")).unwrap();
+        std::fs::create_dir_all(t.join("opt/hs/assets")).unwrap();
+        let r = super::find_root(&t.join("opt/hs/bin/harbour-shell")).unwrap();
+        assert!(r.join("assets").is_dir() && r.starts_with(t.join("opt/hs/bin")), "{r:?}");
+        let _ = std::fs::remove_dir_all(t);
+    }
+}

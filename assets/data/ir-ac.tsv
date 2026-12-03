@@ -1,0 +1,8 @@
+# Air conditioner frames: how each maker's is laid out, so Harbour can say what a remote sent.
+# Written for Harbour; checked against captures of Flipper-IRDB (CC0) and recorded remotes.
+# Columns (tab separated, "-" = not known):
+#   name, length in bytes, first bytes (hex), checksum ("sum A-B C": bytes A..B added, in byte C),
+#   power (byte, &mask: on when not 0), mode (byte >>shift &mask value=name,...),
+#   temperature (byte >>shift &mask +offset), fan (byte >>shift &mask: 0 = auto).
+# A field is "byte >>shift &mask": (bytes[byte] >> shift) & mask, mask in hex.
+Mitsubishi AC	18	23CB260100	sum 0-16 17	5 &20	6 >>3 &07 1=heat,2=dry,3=cool,4=auto,7=fan only	7 &0F +16	9 &07

@@ -1,0 +1,25 @@
+name: An air conditioner to add
+description: Harbour does not say what your air conditioner's remote sent.
+labels: [data, ir]
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Maker and model
+      description: The maker, and the model printed on the remote and on the indoor unit.
+    validations:
+      required: true
+  - type: textarea
+    id: csv
+    attributes:
+      label: Saved list
+      description: Change one thing at a time (power, each mode, each degree, each fan speed), then press S. Attach the CSV from Documents.
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: What you set in each row
+      placeholder: "1 on, cool, 24°C, fan auto\n2 off\n3 on, cool, 25°C, fan auto\n..."
+    validations:
+      required: true

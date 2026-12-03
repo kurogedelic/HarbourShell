@@ -7,6 +7,7 @@
 //!
 //! Drawn over the app area like a window: a title band, 16 px rows (key | what it does), the shared
 //! scroll bar. Esc, Return or Help again closes it; Up/Down, PageUp/PageDown and the wheel scroll.
+//! Keyboard keys are drawn as key caps (see [`keycap`]), as on the Cardputer's keyboard.
 
 use crate::keys::Keycode;
 use crate::gfx::Rect;
@@ -16,6 +17,7 @@ use crate::chrome;
 use crate::font::FontSystem;
 use crate::grid;
 use crate::launcher::i18n;
+use crate::launcher::keycap;
 use crate::launcher::widgets::{self, ScrollBar};
 use crate::theme::ThemeManager;
 use crate::ui;
@@ -164,15 +166,28 @@ impl HelpView {
             ui::line(c, grid::MARGIN, self.list_top() - 1, grid::MARGIN + w - 1, self.list_top() - 1, band);
         }
         let w = grid::scroll_x() - 4 - grid::MARGIN;
+        // Keyboard keys are drawn as key caps; the gamepad's, the on-screen keyboard's and the
+        // mouse's "keys" are buttons and gestures, so those sections keep plain text.
+        let plain_section = |s: &str| matches!(s, "Gamepad" | "On-screen keyboard" | "Mouse");
+        let mut plain = self.rows[..self.scroll.min(self.rows.len())].iter().rev().find_map(|r| match r {
+            HelpRow::Section(s) => Some(plain_section(s)),
+            _ => None,
+        }) == Some(true);
+        let (plate, letters) = (ink, tm.get_color("home_bg"));
         for (k, row) in self.rows.iter().skip(self.scroll).take(self.visible()).enumerate() {
             let r = Rect::new(grid::MARGIN, self.list_top() + k as i32 * ROW, w as u32, ROW as u32);
             match row {
                 HelpRow::Section(s) => {
+                    plain = plain_section(s);
                     ui::fill_rect(c, r, tm.get_color("surface_alt"));
                     fs.draw_text(c, r.x() + 4, r.y() + 2, &chrome::fit_text(fs, &i18n::tr_s(s), w - 8), ink);
                 }
                 HelpRow::Key(key, does) => {
-                    fs.draw_text(c, r.x() + 4, r.y() + 2, &chrome::fit_text(fs, &i18n::tr_s(key), KEY_W - 8), ink);
+                    if plain {
+                        fs.draw_text(c, r.x() + 4, r.y() + 2, &chrome::fit_text(fs, &i18n::tr_s(key), KEY_W - 8), ink);
+                    } else {
+                        keycap::draw_keys(c, fs, r.x() + 4, r, &i18n::tr_s(key), plate, letters, ink, KEY_W - 8);
+                    }
                     ui::line(c, r.x() + KEY_W, r.y(), r.x() + KEY_W, r.bottom() - 1, band);
                     fs.draw_text(c, r.x() + KEY_W + 6, r.y() + 2, &chrome::fit_text(fs, &i18n::tr_s(does), w - KEY_W - 10), faint);
                 }
@@ -246,7 +261,7 @@ impl crate::launcher::app::LauncherApp for HelpApp {
 #[cfg(test)]
 pub fn check_app_rows(app: &str, rows: &[(String, String)]) {
     const KEYS: &[&str] = &[
-        "Return", "Space", "Backspace", "Up", "Down", "Left", "Right", "Tab", "Shift", "Ctrl", "Esc", "PageUp", "PageDown", "F2", "F5", "0-9",
+        "Return", "Space", "Backspace", "Up", "Down", "Left", "Right", "Tab", "Shift", "Ctrl", "Esc", "PageUp", "PageDown", "F2", "F5", "0-9", "1-4", "1-9",
     ];
     assert!(!rows.is_empty(), "{app}: no Help rows");
     assert!(rows.len() <= 12, "{app}: {} Help rows", rows.len());

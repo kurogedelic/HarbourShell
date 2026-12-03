@@ -28,6 +28,8 @@ use std::path::PathBuf;
 pub(super) const PROBE_GAP: Duration = Duration::from_millis(20);
 /// A host of the local network answers a handshake within a few ms.
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
+/// The longest name a device can be given.
+const NAME_MAX: usize = 32;
 /// What the first-use notice says.
 pub(super) const NOTICE: &str = "Scan only networks you own or manage";
 
@@ -106,16 +108,35 @@ impl Device {
         }
     }
 
-    /// What the list shows: the name, else the maker, else "Unknown".
+    /// What the list shows: the name, else the maker, else its role (the router, this device),
+    /// else "Unknown".
     pub fn title(&self) -> String {
         match &self.name {
             Some(n) => n.clone(),
-            None => {
-                let v = self.vendor();
-                // A raw prefix (maker not in the table) tells nobody anything.
-                i18n::tr_s(if v.contains(':') || v == "-" { "Unknown" } else { &v })
-            }
+            None if self.maker_known() => i18n::tr_s(&self.vendor()),
+            None if self.is_router => i18n::tr_s("Router"),
+            None if self.is_self => i18n::tr_s("This device"),
+            None => i18n::tr_s("Unknown"),
         }
+    }
+
+    /// The card's heading: the title, with the address when the title says nothing ("Unknown").
+    pub fn card_title(&self) -> String {
+        match self.ip {
+            Some(ip) if self.name.is_none() && !self.maker_known() && !self.is_router && !self.is_self => format!("{}  {ip}", self.title()),
+            _ => self.title(),
+        }
+    }
+
+    /// The title is the role (so the "router" / "you" tag would only repeat it).
+    pub fn titled_by_role(&self) -> bool {
+        self.name.is_none() && !self.maker_known() && (self.is_router || self.is_self)
+    }
+
+    /// A raw prefix (maker not in the table) tells nobody anything.
+    fn maker_known(&self) -> bool {
+        let v = self.vendor();
+        !(v.contains(':') || v == "-")
     }
 
     fn sort_key(&self) -> (bool, u32, String) {
@@ -222,6 +243,63 @@ pub(super) enum LanEv {
     PortDone(u32),
 }
 
+/// What a device card offers, in the order of its list (memos: interceptor-controls-plan, 5).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum CardAct {
+    Ports,
+    Ping,
+    Watch,
+    Wake,
+    Name,
+}
+
+pub(super) const CARD_ACTS: [CardAct; 5] = [CardAct::Ports, CardAct::Ping, CardAct::Watch, CardAct::Wake, CardAct::Name];
+
+impl CardAct {
+    pub fn label(self, checking: bool) -> &'static str {
+        match self {
+            CardAct::Ports if checking => "Stop the check",
+            CardAct::Ports => "Check ports",
+            CardAct::Ping => "Ping",
+            CardAct::Watch => "Watch in Link",
+            CardAct::Wake => "Wake on LAN",
+            CardAct::Name => "Name it",
+        }
+    }
+
+    /// Why the action cannot be done for `d` now (None = it can).
+    pub fn blocked(self, d: &Device) -> Option<&'static str> {
+        let reachable = d.online && d.ip.is_some();
+        match self {
+            CardAct::Ports | CardAct::Ping | CardAct::Watch if !reachable => Some("The device is offline"),
+            CardAct::Ports | CardAct::Ping | CardAct::Watch => None,
+            CardAct::Wake if d.is_self => Some("This is this device"),
+            CardAct::Wake | CardAct::Name if d.mac.is_empty() => Some("No MAC address"),
+            CardAct::Wake | CardAct::Name => None,
+        }
+    }
+}
+
+/// The Wake-on-LAN magic packet for `mac` (6 x FF, then the address 16 times).
+pub(super) fn magic_packet(mac: &str) -> Option<Vec<u8>> {
+    let b: Vec<u8> = mac.split(':').map(|o| u8::from_str_radix(o, 16)).collect::<Result<_, _>>().ok()?;
+    if b.len() != 6 {
+        return None;
+    }
+    let mut v = vec![0xFF; 6];
+    for _ in 0..16 {
+        v.extend_from_slice(&b);
+    }
+    Some(v)
+}
+
+/// The broadcast address of the connected subnet (where a wake-up packet goes).
+pub(super) fn subnet_broadcast(info: &LanInfo) -> Ipv4Addr {
+    let host_bits = 32 - info.prefix.min(32) as u32;
+    let mask = if host_bits >= 32 { 0 } else { u32::MAX << host_bits };
+    Ipv4Addr::from(u32::from(info.ip) | !mask)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Phase {
     Sweep,
@@ -241,8 +319,14 @@ pub(super) struct LanView {
     pub done: usize,
     pub total: usize,
     pub err: Option<String>,
-    /// The device view (ports) of the device under the cursor instead of the list.
+    /// The device card of the device under the cursor instead of the list.
     pub detail: bool,
+    /// The card's chosen action (index into [`CARD_ACTS`]).
+    pub act: usize,
+    /// The name being typed for the device (Some while the editor is open).
+    pub name_edit: Option<String>,
+    /// What the last card action did ("Wake-up packet sent"), shown in the card's header.
+    pub note: Option<String>,
     pub pscan: PortScan,
     /// Names found by the sweep, waiting for the neighbour table.
     pub swept: Option<HashMap<Ipv4Addr, String>>,
@@ -266,6 +350,9 @@ impl LanView {
             total: 0,
             err: None,
             detail: false,
+            act: 0,
+            name_edit: None,
+            note: None,
             pscan: PortScan::new(),
             swept: None,
             names: HashMap::new(),
@@ -671,7 +758,7 @@ impl Interceptor {
         };
         let ports = self.lan.pscan.ports();
         if ports.is_empty() {
-            self.lan.pscan.err = Some("Type a port range first (E)".into());
+            self.lan.pscan.err = Some("Type a port range first (N)".into());
             return;
         }
         let Some(info) = ctx.sys.lan_info() else {
@@ -717,20 +804,97 @@ impl Interceptor {
         }
     }
 
-    /// P: ping the device (the Ping page, started at once).
+    /// P: ping the device (the Ping page, started at once). Esc there comes back here.
     pub(super) fn lan_ping(&mut self) {
         let Some(ip) = self.lan_selected().filter(|d| d.online).and_then(|d| d.ip) else { return };
-        self.ping.target = Target::Host(ip.to_string());
         self.set_page(PAGE_PING);
-        self.ping.running = false;
-        self.ping_worker = None;
-        self.ping.reset();
-        self.ping_toggle();
+        self.ping_host(&ip.to_string());
+        self.back_to = Some(PAGE_LAN);
+    }
+
+    /// Watch the device in Link: its round trip every few seconds, next to the Wi-Fi signal.
+    pub(super) fn lan_watch(&mut self) {
+        let Some(ip) = self.lan_selected().filter(|d| d.online).and_then(|d| d.ip) else { return };
+        self.link_watch(Some(ip.to_string()));
+        self.set_page(PAGE_LINK);
+        self.back_to = Some(PAGE_LAN);
+    }
+
+    /// Send the Wake-on-LAN packet of the device to the subnet's broadcast address (UDP 9).
+    pub(super) fn lan_wake(&mut self, ctx: &Ctx) {
+        let Some(d) = self.lan_selected().cloned() else { return };
+        let Some(pkt) = magic_packet(&d.mac) else {
+            self.lan.note = Some("No MAC address".into());
+            return;
+        };
+        if self.mock {
+            self.lan.note = Some("Wake-up packet sent".into());
+            return;
+        }
+        let Some(info) = ctx.sys.lan_info() else {
+            self.lan.note = Some("Not connected to a network".into());
+            return;
+        };
+        let to = SocketAddrV4::new(subnet_broadcast(&info), 9);
+        let sent = UdpSocket::bind("0.0.0.0:0").and_then(|s| {
+            s.set_broadcast(true)?;
+            s.send_to(&pkt, to)
+        });
+        self.lan.note = Some(if sent.is_ok() { "Wake-up packet sent" } else { "Could not send" }.into());
+    }
+
+    /// Return on a card: the chosen action.
+    pub(super) fn lan_card_do(&mut self, ctx: &Ctx) {
+        let Some(d) = self.lan_selected().cloned() else { return };
+        let act = CARD_ACTS[self.lan.act.min(CARD_ACTS.len() - 1)];
+        self.lan.note = None;
+        if !(act == CardAct::Ports && self.lan.pscan.running) {
+            if let Some(why) = act.blocked(&d) {
+                self.lan.note = Some(why.into());
+                return;
+            }
+        }
+        match act {
+            CardAct::Ports => self.lan_ports_toggle(ctx),
+            CardAct::Ping => self.lan_ping(),
+            CardAct::Watch => self.lan_watch(),
+            CardAct::Wake => self.lan_wake(ctx),
+            CardAct::Name => self.lan.name_edit = Some(d.name.clone().unwrap_or_default()),
+        }
+    }
+
+    /// The typed name: kept with the device (empty = back to the maker).
+    fn lan_set_name(&mut self, name: &str) {
+        let i = self.cur[PAGE_LAN];
+        let Some(d) = self.lan.devices.get_mut(i) else { return };
+        let name = name.trim();
+        d.name = (!name.is_empty()).then(|| name.to_string());
+        if let Some(k) = self.lan.known.map.get_mut(&d.mac) {
+            k.2 = name.to_string();
+        }
+        self.lan.known.save();
     }
 
     /// Keys of the LAN page that are not the shared ones. Some(action) = handled.
     pub(super) fn lan_key(&mut self, key: Keycode, ctx: &Ctx) -> Option<AppAction> {
         let k = arrow_alias(key);
+        // The name editor: every key that types is text (the raw key, so F / X / Z / C too).
+        if self.lan.name_edit.is_some() {
+            match key {
+                Keycode::Return | Keycode::KpEnter => {
+                    let t = self.lan.name_edit.take().unwrap_or_default();
+                    self.lan_set_name(&t);
+                }
+                Keycode::Backspace => {
+                    if let Some(t) = self.lan.name_edit.as_mut() {
+                        t.pop();
+                    }
+                }
+                Keycode::Escape => self.lan.name_edit = None,
+                _ => {}
+            }
+            return Some(AppAction::None);
+        }
         // The range editor swallows everything but its three commands.
         if self.lan.pscan.edit.is_some() {
             match k {
@@ -777,6 +941,7 @@ impl Interceptor {
                 }
                 if self.lan.detail {
                     self.lan.detail = false;
+                    self.lan.note = None;
                     return Some(AppAction::None);
                 }
                 None
@@ -784,6 +949,8 @@ impl Interceptor {
             Keycode::Return | Keycode::KpEnter if !self.lan.detail => {
                 if self.lan_selected().is_some() {
                     self.lan.detail = true;
+                    self.lan.act = 0;
+                    self.lan.note = None;
                     self.lan.pscan.err = None;
                     // Show the last result of this device, not the previous device's.
                     let (open, ip) = self.lan_selected().map(|d| (d.open.clone(), d.ip)).unwrap_or((None, None));
@@ -795,14 +962,14 @@ impl Interceptor {
                 Some(AppAction::None)
             }
             Keycode::Return | Keycode::KpEnter => {
-                self.lan_ports_toggle(ctx);
+                self.lan_card_do(ctx);
                 Some(AppAction::None)
             }
             Keycode::R if !self.lan.detail => {
                 self.lan_start(ctx);
                 Some(AppAction::None)
             }
-            Keycode::E if self.lan.detail => {
+            Keycode::N if self.lan.detail => {
                 self.lan_next_set();
                 Some(AppAction::None)
             }
@@ -810,14 +977,32 @@ impl Interceptor {
                 self.lan_ping();
                 Some(AppAction::None)
             }
-            // In the device view Up / Down would move the (hidden) list cursor: leave them out.
-            Keycode::Up | Keycode::Down | Keycode::PageUp | Keycode::PageDown | Keycode::Home | Keycode::End if self.lan.detail => Some(AppAction::None),
+            // On a card, Up / Down choose the action (the list cursor stays on the device).
+            Keycode::Up | Keycode::Down | Keycode::PageUp | Keycode::PageDown | Keycode::Home | Keycode::End if self.lan.detail => {
+                let n = CARD_ACTS.len();
+                self.lan.act = match k {
+                    Keycode::Up => (self.lan.act + n - 1) % n,
+                    Keycode::Down => (self.lan.act + 1) % n,
+                    Keycode::PageUp | Keycode::Home => 0,
+                    _ => n - 1,
+                };
+                self.lan.note = None;
+                Some(AppAction::None)
+            }
             _ => None,
         }
     }
 
     /// Typed characters of the range editor.
     pub(super) fn lan_text(&mut self, text: &str) {
+        if let Some(e) = self.lan.name_edit.as_mut() {
+            for c in text.chars().filter(|c| !c.is_control() && *c != '\t') {
+                if e.chars().count() < NAME_MAX {
+                    e.push(c);
+                }
+            }
+            return;
+        }
         if let Some(e) = self.lan.pscan.edit.as_mut() {
             for c in text.chars().filter(|c| c.is_ascii_digit() || *c == ',' || *c == '-') {
                 if e.len() < 40 {
@@ -930,7 +1115,11 @@ impl Interceptor {
         let vis = (body_rows() - 1) as usize;
         let total = l.devices.len();
         if total == 0 {
-            text_row(c, ctx, LIST_X + 4, BODY_Y + ROW + 2, list_w() - 8, if l.scanning { "Looking around..." } else { "R: look for devices" }, p.faint);
+            if l.scanning {
+                empty_note(c, ctx, p, 1, "Looking around...", "");
+            } else {
+                empty_note(c, ctx, p, 1, "No devices yet.", "Press R to look for devices.");
+            }
             return;
         }
         self.scroll[PAGE_LAN] = self.scroll[PAGE_LAN].min(total.saturating_sub(vis));
@@ -948,6 +1137,8 @@ impl Interceptor {
             right_text_raw(c, ctx, row.right() - 4, row.y(), &ip, col);
             let tag = if d.new {
                 "NEW"
+            } else if d.titled_by_role() {
+                ""
             } else if d.is_router {
                 "router"
             } else if d.is_self {
@@ -971,9 +1162,8 @@ impl Interceptor {
             ("Only this network's own addresses are probed:", p.faint),
             ("50 probes a second at most, nothing is read.", p.faint),
             ("Esc stops a scan.", p.faint),
-            ("", p.faint),
-            ("Return: continue", p.ink),
         ];
+        // "Return: accept and scan" is in the footer of keys.
         for (i, (s, col)) in lines.iter().enumerate() {
             if !s.is_empty() {
                 text_row(c, ctx, LIST_X + 4, BODY_Y + (2 + i as i32) * ROW, list_w() - 8, s, *col);
@@ -985,18 +1175,23 @@ impl Interceptor {
         let Some(d) = self.lan_selected().cloned() else { return };
         let ps = &self.lan.pscan;
         let now = ctx.now.timestamp().max(0) as u64;
-        let state = if let Some(e) = &ps.err {
+        let state = if let Some(n) = &self.lan.note {
+            n.clone()
+        } else if let Some(e) = &ps.err {
             e.clone()
         } else if ps.running {
             format!("{} {}/{}", i18n::tr_s("checking"), ps.done, ps.total)
-        } else if d.open.is_some() {
-            "done".to_string()
-        } else if d.online {
-            "Return: check ports".to_string()
-        } else {
+        } else if self.lan.name_edit.is_some() {
+            "Type a name".to_string()
+        } else if !d.online {
             "offline".to_string()
+        } else {
+            "online".to_string()
         };
-        header_band(c, ctx, p, 0, &d.title(), &state);
+        header_band(c, ctx, p, 0, &d.card_title(), &state);
+        // Left: what is known of the device. Right: what can be done with it.
+        let act_x = card_act_x();
+        let info_w = act_x - LIST_X;
         let set = match ps.set {
             PortSet::Common => format!("{} ({})", i18n::tr_s("common"), lan::COMMON_PORTS.len()),
             PortSet::Wide => "1-1024".to_string(),
@@ -1006,67 +1201,85 @@ impl Interceptor {
                 None => ps.custom_text(),
             },
         };
-        let seen = format!("{} {}, {} {}", i18n::tr_s("first"), ago(now, d.first), i18n::tr_s("last"), ago(now, d.last));
-        let tags: Vec<&str> = [(d.is_router, "router"), (d.is_self, "you"), (d.new, "NEW")].iter().filter(|t| t.0).map(|t| t.1).collect();
+        let tags: Vec<&str> = [(d.is_router && !d.titled_by_role(), "router"), (d.is_self && !d.titled_by_role(), "you"), (d.new, "NEW")].iter().filter(|t| t.0).map(|t| t.1).collect();
         let addr = match d.ip {
             Some(ip) if tags.is_empty() => ip.to_string(),
             Some(ip) => format!("{ip}  {}", tags.iter().map(|t| i18n::tr_s(t)).collect::<Vec<_>>().join(" ")),
             None => "-".to_string(),
         };
-        let rows: Vec<(&str, String)> = vec![("Address", addr), ("MAC", mask_addr(&d.mac, self.mask)), ("Maker", i18n::tr_s(&d.vendor())), ("Seen", seen), ("Check", set)];
-        for (i, (k, v)) in rows.iter().enumerate() {
-            let row = row_rect(1 + i as i32);
-            zebra(c, p, row, i);
-            ctx.fs.draw_text(c, row.x() + 4, row.y() + 1, &i18n::tr_s(k), p.faint);
-            let v = chrome::fit_text(ctx.fs, v, list_w() - 60);
-            right_text_raw(c, ctx, row.right() - 4, row.y(), &v, p.ink);
-        }
-        // The open ports, over the last two rows.
         let open = if ps.running || d.open.is_none() { ps.open.clone() } else { d.open.clone().unwrap_or_default() };
-        let r6 = row_rect(6);
-        let r7 = row_rect(7);
-        zebra(c, p, r6, 5);
-        zebra(c, p, r7, 6);
-        if open.is_empty() {
-            let msg = if d.open.is_some() && !ps.running { "No open port found" } else { "Open ports show here" };
-            text_row(c, ctx, r6.x() + 4, r6.y(), list_w() - 8, msg, p.faint);
-            return;
-        }
-        let items: Vec<String> = open
-            .iter()
-            .map(|port| {
-                let s = lan::service_name(*port);
-                if s.is_empty() {
-                    port.to_string()
-                } else {
-                    format!("{port} {s}")
-                }
-            })
-            .collect();
-        let room = list_w() - 8;
-        let mut lines: [String; 2] = [String::new(), String::new()];
-        let mut li = 0;
-        let mut shown = 0;
-        for it in &items {
-            let cand = if lines[li].is_empty() { it.clone() } else { format!("{}   {}", lines[li], it) };
-            if ctx.fs.measure_text(&cand) > room - 30 {
-                if li == 1 {
-                    break;
-                }
-                li = 1;
-                lines[1] = it.clone();
+        let open_text = if open.is_empty() {
+            if d.open.is_some() && !ps.running { i18n::tr_s("none") } else { "-".to_string() }
+        } else {
+            open.iter().map(|port| match lan::service_name(*port) {
+                "" => port.to_string(),
+                s => format!("{port} {s}"),
+            }).collect::<Vec<_>>().join(", ")
+        };
+        let name = match &self.lan.name_edit {
+            Some(t) => format!("{t}_"),
+            None => d.name.clone().unwrap_or_else(|| "-".into()),
+        };
+        let rows: Vec<(&str, String)> = vec![
+            ("Name", name),
+            ("Address", addr),
+            ("MAC", mask_addr(&d.mac, self.mask)),
+            ("Maker", i18n::tr_s(&d.vendor())),
+            ("Seen", format!("{} ({} {})", ago(now, d.last), i18n::tr_s("first"), ago(now, d.first))),
+            ("Ports", format!("{set}: {open_text}")),
+        ];
+        let label_w = 44;
+        for i in 0..(body_rows() - 1) as usize {
+            let mut row = row_rect(1 + i as i32);
+            row.set_width(info_w as u32);
+            zebra(c, p, row, i);
+            let Some((k, v)) = rows.get(i) else { continue };
+            ctx.fs.draw_text(c, row.x() + 4, row.y() + 1, &i18n::tr_s(k), p.faint);
+            let room = info_w - label_w - 8;
+            if (i == 0 && self.lan.name_edit.is_some()) || (i == 5 && ps.edit.is_some()) {
+                // A field being typed: framed, its newest characters in view.
+                let field = Rect::new(row.x() + label_w, row.y() + 1, (info_w - label_w - 4) as u32, (ROW - 2) as u32);
+                ui::fill_rect(c, field, p.paper);
+                ui::draw_rect(c, field, p.ink);
+                let v = tail_fit(ctx.fs, v, room - 4);
+                right_text_raw(c, ctx, row.right() - 6, row.y(), &v, p.ink);
             } else {
-                lines[li] = cand;
+                let v = chrome::fit_text(ctx.fs, v, room);
+                right_text_raw(c, ctx, row.right() - 4, row.y(), &v, p.ink);
             }
-            shown += 1;
         }
-        if shown < items.len() {
-            lines[1] = format!("{}  +{}", lines[1], items.len() - shown);
+        vsep(c, p, act_x, 1);
+        for (i, act) in CARD_ACTS.iter().enumerate() {
+            let mut row = row_rect(1 + i as i32);
+            row.set_x(act_x + 1);
+            row.set_width((LIST_X + list_w() - act_x - 1).max(0) as u32);
+            let (fg, sub) = row_style(c, ctx, p, row, i, i == self.lan.act);
+            let col = if act.blocked(&d).is_some() && !(i == 0 && ps.running) { sub } else { fg };
+            text_row(c, ctx, row.x() + 4, row.y(), row.width() as i32 - 8, act.label(ps.running), col);
         }
-        text_data(c, ctx, r6.x() + 4, r6.y(), room, &lines[0], p.ink);
-        text_data(c, ctx, r7.x() + 4, r7.y(), room, &lines[1], p.ink);
+    }
+
+    /// A click on a card: an action row does that action.
+    pub(super) fn lan_card_click(&mut self, x: i32, y: i32, ctx: &Ctx) -> bool {
+        if x < card_act_x() || x >= LIST_X + list_w() {
+            return false;
+        }
+        let r = (y - BODY_Y) / ROW - 1;
+        if r < 0 || r as usize >= CARD_ACTS.len() {
+            return false;
+        }
+        self.lan.act = r as usize;
+        self.lan_card_do(ctx);
+        true
     }
 }
+
+/// Where a card's list of actions starts (it takes the right part of the body).
+fn card_act_x() -> i32 {
+    LIST_X + list_w() - CARD_ACT_W
+}
+
+const CARD_ACT_W: i32 = 104;
 
 /// Like `right_text` for data that is never translated.
 fn right_text_raw(c: &mut Canvas, ctx: &Ctx, right: i32, y: i32, s: &str, col: Color) {
@@ -1251,9 +1464,13 @@ mod tests {
         }
         assert!(!a.lan.pscan.running);
         assert_eq!(a.lan.devices[i].open, Some(vec![80, 443, 631, 9100]), "only the ports of the common list");
-        // Esc: back to the list, then it would quit.
+        // Esc: back to the list, then to the tab strip, then to the top screen, then it quits.
         assert!(matches!(a.key(Keycode::Escape, Mod::NOMOD, false, &ctx), AppAction::None));
         assert!(!a.lan.detail);
+        assert!(matches!(a.key(Keycode::Escape, Mod::NOMOD, false, &ctx), AppAction::None));
+        assert!(a.tabs_focus());
+        assert!(matches!(a.key(Keycode::Escape, Mod::NOMOD, false, &ctx), AppAction::None));
+        assert_eq!(a.group, None);
         assert!(matches!(a.key(Keycode::Escape, Mod::NOMOD, false, &ctx), AppAction::Quit));
     }
 
@@ -1268,8 +1485,8 @@ mod tests {
         let i = a.lan.devices.iter().position(|d| d.name.as_deref() == Some("kitchen-pi")).unwrap();
         a.cur[PAGE_LAN] = i;
         a.key(Keycode::Return, Mod::NOMOD, false, &ctx);
-        a.key(Keycode::E, Mod::NOMOD, false, &ctx); // 1-1024
-        a.key(Keycode::E, Mod::NOMOD, false, &ctx); // custom: editor opens
+        a.key(Keycode::N, Mod::NOMOD, false, &ctx); // 1-1024
+        a.key(Keycode::N, Mod::NOMOD, false, &ctx); // custom: editor opens
         assert_eq!(a.lan.pscan.set, PortSet::Custom);
         assert!(a.lan.pscan.edit.is_some());
         a.text("20-30,x,8o", &ctx);
@@ -1303,5 +1520,123 @@ mod tests {
         assert_eq!(a.page, PAGE_PING);
         assert_eq!(a.ping.host().as_deref(), Some("192.168.3.20"));
         assert!(a.ping.running);
+    }
+
+    #[test]
+    fn a_device_without_a_name_or_maker_is_called_by_its_role() {
+        let d = |router: bool, me: bool, mac: &str| Device { ip: Some("192.168.3.9".parse().unwrap()), mac: mac.into(), name: None, is_self: me, is_router: router, first: 0, last: 0, new: false, online: true, open: None };
+        let r = d(true, false, "");
+        assert_eq!((r.title(), r.titled_by_role(), r.card_title()), ("Router".to_string(), true, "Router".to_string()));
+        assert_eq!(d(false, true, "").title(), "This device");
+        let u = d(false, false, "");
+        assert_eq!((u.title(), u.card_title()), ("Unknown".to_string(), "Unknown  192.168.3.9".to_string()));
+        let named = Device { name: Some("nas".into()), ..d(true, false, "") };
+        assert!(!named.titled_by_role(), "a named router keeps its router tag");
+    }
+
+    #[test]
+    fn the_wake_packet_and_the_broadcast_address() {
+        let pkt = magic_packet("b8:27:eb:12:34:56").unwrap();
+        assert_eq!(pkt.len(), 6 + 16 * 6);
+        assert_eq!(&pkt[..6], &[0xFF; 6]);
+        assert_eq!(&pkt[6..12], &[0xb8, 0x27, 0xeb, 0x12, 0x34, 0x56]);
+        assert_eq!(&pkt[96..], &[0xb8, 0x27, 0xeb, 0x12, 0x34, 0x56]);
+        assert!(magic_packet("").is_none() && magic_packet("zz:27:eb:12:34:56").is_none());
+        assert_eq!(subnet_broadcast(&info()), "192.168.3.255".parse::<Ipv4Addr>().unwrap());
+    }
+
+    #[test]
+    fn a_device_card_does_its_actions_and_esc_comes_back_to_it() {
+        let (fs, tm, sys) = setup();
+        let ctx = Ctx { fs: &fs, tm: &tm, sys: &sys, now: chrono::Local::now() };
+        let mut a = Interceptor::with_side(true, Side::Wireless);
+        a.open_group(0);
+        a.set_page(PAGE_LAN);
+        a.tick(&ctx);
+        a.lan.accepted = true;
+        let pi = a.lan.devices.iter().position(|d| d.name.as_deref() == Some("kitchen-pi")).unwrap();
+        a.cur[PAGE_LAN] = pi;
+        a.key(Keycode::Return, Mod::NOMOD, false, &ctx);
+        assert!(a.lan.detail && a.lan.act == 0);
+        assert_eq!(a.hints()[0].does, "Check ports");
+        // Down: Ping. Return pings the device; Esc there comes back to the card.
+        a.key(Keycode::Down, Mod::NOMOD, false, &ctx);
+        assert_eq!(a.hints()[0].does, "Ping");
+        a.key(Keycode::Return, Mod::NOMOD, false, &ctx);
+        assert_eq!((a.page, a.ping.host().as_deref(), a.ping.running), (PAGE_PING, Some("192.168.3.20"), true));
+        assert_eq!(a.hints().last().unwrap().does, "Back to the device");
+        a.key(Keycode::Escape, Mod::NOMOD, false, &ctx);
+        assert_eq!((a.page, a.lan.detail, a.cur[PAGE_LAN]), (PAGE_LAN, true, pi), "back on the same card");
+        // Watch in Link: the log is about the device now.
+        a.key(Keycode::Down, Mod::NOMOD, false, &ctx);
+        a.key(Keycode::Return, Mod::NOMOD, false, &ctx);
+        assert_eq!((a.page, a.link.host.as_deref()), (PAGE_LINK, Some("192.168.3.20")));
+        a.menu_action("link_router", &ctx);
+        assert_eq!(a.link.host, None);
+        a.key(Keycode::Escape, Mod::NOMOD, false, &ctx);
+        assert_eq!(a.page, PAGE_LAN);
+        // Moving away on one's own forgets the way back.
+        a.lan_ping();
+        a.key(Keycode::Tab, Mod::NOMOD, false, &ctx);
+        a.key(Keycode::Escape, Mod::NOMOD, false, &ctx);
+        assert!(a.tabs_focus(), "Esc after switching tabs is the usual way out: the strip");
+        // Wake on LAN (the mock sends nothing) and a name.
+        a.open_group(0);
+        a.set_page(PAGE_LAN);
+        a.lan.detail = true;
+        a.lan.act = 3;
+        a.key(Keycode::Return, Mod::NOMOD, false, &ctx);
+        assert_eq!(a.lan.note.as_deref(), Some("Wake-up packet sent"));
+        a.key(Keycode::Down, Mod::NOMOD, false, &ctx);
+        a.key(Keycode::Return, Mod::NOMOD, false, &ctx);
+        assert_eq!(a.lan.name_edit.as_deref(), Some("kitchen-pi"));
+        assert_eq!(a.hints().iter().map(|h| h.key).collect::<Vec<_>>(), ["Return", "Backspace", "Esc"]);
+        for _ in 0..3 {
+            a.key(Keycode::Backspace, Mod::NOMOD, false, &ctx);
+        }
+        a.key(Keycode::X, Mod::NOMOD, false, &ctx); // a letter, not Down
+        a.text("ネル", &ctx);
+        a.key(Keycode::Return, Mod::NOMOD, false, &ctx);
+        assert_eq!(a.lan.devices[pi].name.as_deref(), Some("kitchenネル"));
+        assert_eq!(a.lan.known.map[&a.lan.devices[pi].mac].2, "kitchenネル");
+        // Every action has a menu item that does it.
+        a.menu_action("card:1", &ctx);
+        assert_eq!(a.page, PAGE_PING);
+    }
+
+    #[test]
+    fn an_offline_device_says_why_instead_of_acting() {
+        let (fs, tm, sys) = setup();
+        let ctx = Ctx { fs: &fs, tm: &tm, sys: &sys, now: chrono::Local::now() };
+        let mut a = Interceptor::with_side(true, Side::Wireless);
+        a.open_group(0);
+        a.set_page(PAGE_LAN);
+        a.tick(&ctx);
+        a.lan.accepted = true;
+        a.cur[PAGE_LAN] = a.lan.devices.iter().position(|d| !d.online).unwrap();
+        a.key(Keycode::Return, Mod::NOMOD, false, &ctx);
+        for act in 0..3 {
+            a.lan.act = act;
+            a.key(Keycode::Return, Mod::NOMOD, false, &ctx);
+            assert_eq!((a.page, a.lan.note.as_deref()), (PAGE_LAN, Some("The device is offline")));
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_card_action_does_it_and_a_double_click_opens_a_row() {
+        let (fs, tm, sys) = setup();
+        let ctx = Ctx { fs: &fs, tm: &tm, sys: &sys, now: chrono::Local::now() };
+        let mut a = Interceptor::with_side(true, Side::Wireless);
+        a.open_group(0);
+        a.set_page(PAGE_LAN);
+        a.tick(&ctx);
+        a.lan.accepted = true;
+        let pi = a.lan.devices.iter().position(|d| d.name.as_deref() == Some("kitchen-pi")).unwrap();
+        let y = row_rect(1 + pi as i32).y() + 4;
+        a.pointer(PointerEvent::Down { x: LIST_X + 20, y, button: 0, clicks: 2 }, &ctx);
+        assert!(a.lan.detail && a.cur[PAGE_LAN] == pi);
+        // The second action row: Ping.
+        a.pointer(PointerEvent::Down { x: card_act_x() + 10, y: row_rect(2).y() + 4, button: 0, clicks: 1 }, &ctx);
+        assert_eq!(a.page, PAGE_PING);
     }
 }

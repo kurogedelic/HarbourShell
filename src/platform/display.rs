@@ -325,6 +325,11 @@ pub fn choose_scale(panel: (usize, usize), mm: Option<(u32, u32)>, forced: Optio
     (((pw / k).max(320.min(pw)), (ph / k).max(170.min(ph))), k)
 }
 
+/// How long [`open`] waits for another process to give up DRM (the boot splash) before it falls
+/// back to fbdev.
+#[cfg(target_os = "linux")]
+const MASTER_WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
+
 /// Open the best available backend: DRM unless `HARBOUR_DISPLAY=fbdev`, else (or on any failure)
 /// the framebuffer at `fbdev_path`.
 #[cfg(target_os = "linux")]
@@ -332,7 +337,19 @@ pub fn open(fbdev_path: &str) -> io::Result<Box<dyn Display>> {
     let want = std::env::var("HARBOUR_DISPLAY").unwrap_or_else(|_| "auto".into());
     if want != "fbdev" {
         let dev = std::env::var("HARBOUR_DRM").ok();
-        match super::drm::DrmDisplay::open(dev.as_deref(), fbdev_path) {
+        // At boot the LCD may still be held by the boot splash (fb_load), which
+        // harbour-splash-release.service stops once Harbour's process runs: wait a moment for it
+        // rather than falling back to fbdev for the whole session.
+        let t0 = std::time::Instant::now();
+        let mut res = super::drm::DrmDisplay::open(dev.as_deref(), fbdev_path);
+        while matches!(&res, Err(e) if e.to_string().contains("cannot become DRM master")) && t0.elapsed() < MASTER_WAIT {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            res = super::drm::DrmDisplay::open(dev.as_deref(), fbdev_path);
+        }
+        if res.is_ok() && t0.elapsed() > std::time::Duration::from_millis(50) {
+            eprintln!("[display] the LCD was busy for {} ms (the boot splash)", t0.elapsed().as_millis());
+        }
+        match res {
             Ok(d) => {
                 eprintln!("[display] backend: DRM {}", d.describe());
                 return Ok(Box::new(d));

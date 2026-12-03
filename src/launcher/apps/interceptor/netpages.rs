@@ -27,8 +27,31 @@ pub(super) enum Target {
     Host(String),
 }
 
+/// Addresses kept among the targets (typed ones and LAN devices pinged), newest first.
+pub(super) const RECENT_MAX: usize = 5;
+/// The longest address that can be typed (a DNS name is at most 253 characters).
+const HOST_MAX: usize = 253;
+
+/// A typed address, checked: a host name, an IPv4 or an IPv6 address. It goes to `ping` as one
+/// argument (no shell), so the check only keeps out what `ping` would take for an option or junk.
+pub(super) fn parse_host(text: &str) -> Result<String, &'static str> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Err("Type an address");
+    }
+    if t.len() > HOST_MAX || t.starts_with('-') || !t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '_')) {
+        return Err("Not an address");
+    }
+    Ok(t.to_string())
+}
+
 pub(super) struct PingView {
     pub target: Target,
+    /// Addresses used before (typed, or a LAN device pinged), newest first; N goes through them
+    /// after the fixed targets. Kept in `~/.config/harbour/ping-recent.txt`.
+    pub recent: Vec<String>,
+    /// The address being typed (Some while the editor is open).
+    pub edit: Option<String>,
     /// Settings > Network's Router and DNS rows (read once when the page opens).
     pub router: Option<String>,
     pub dns: Vec<String>,
@@ -52,6 +75,8 @@ impl PingView {
     pub fn new() -> Self {
         Self {
             target: Target::Router,
+            recent: Vec::new(),
+            edit: None,
             router: None,
             dns: Vec::new(),
             net_known: false,
@@ -88,8 +113,15 @@ impl PingView {
             Target::Router => "router",
             Target::Dns(_) => "DNS",
             Target::Internet => "internet",
-            Target::Host(_) => "device",
+            Target::Host(_) => "host",
         }
+    }
+
+    /// Put `host` first among the recent addresses (once, at most [`RECENT_MAX`]).
+    pub fn remember(&mut self, host: &str) {
+        self.recent.retain(|h| h != host);
+        self.recent.insert(0, host.to_string());
+        self.recent.truncate(RECENT_MAX);
     }
 
     /// Forget the run's numbers (the target and count stay).
@@ -165,6 +197,8 @@ pub(super) struct LinkSample {
 
 pub(super) struct LinkLog {
     pub samples: VecDeque<LinkSample>,
+    /// The address whose round trip is logged (None = the router).
+    pub host: Option<String>,
     pub ssid: Option<String>,
     pub started: bool,
     pub last_mock: Instant,
@@ -172,7 +206,7 @@ pub(super) struct LinkLog {
 
 impl LinkLog {
     pub fn new() -> Self {
-        Self { samples: VecDeque::new(), ssid: None, started: false, last_mock: Instant::now() }
+        Self { samples: VecDeque::new(), host: None, ssid: None, started: false, last_mock: Instant::now() }
     }
 
     pub fn push(&mut self, s: LinkSample) {
@@ -181,6 +215,21 @@ impl LinkLog {
         }
         self.samples.push_back(s);
     }
+}
+
+fn ping_recent_path() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".config/harbour/ping-recent.txt"))
+}
+
+/// The end of `text` that fits in `w` pixels (a line being typed keeps its newest characters).
+pub(super) fn tail_fit(fs: &crate::font::FontSystem, text: &str, w: i32) -> String {
+    let mut s = text;
+    while fs.measure_text(s) > w && !s.is_empty() {
+        let mut it = s.chars();
+        it.next();
+        s = it.as_str();
+    }
+    s.to_string()
 }
 
 /// A round-trip scale: the next of 5, 10, 20, 50, 100, ... ms above `v`.
@@ -303,6 +352,7 @@ impl Interceptor {
             return;
         }
         if !self.ping.net_known {
+            self.load_ping_recent();
             let st = ctx.sys.wifi_status();
             self.ping.router = st.gateway;
             self.ping.dns = st.dns;
@@ -320,9 +370,17 @@ impl Interceptor {
                 self.link.ssid = Some("Harbour Cafe".into());
                 self.mock_link_n = 140;
             } else {
-                self.link_worker = Some(start_link(self.tx.clone(), self.ping.router.clone()));
+                self.link_worker = Some(start_link(self.tx.clone(), self.link.host.clone().or_else(|| self.ping.router.clone())));
             }
         }
+    }
+
+    /// Log the round trip of `host` (None = the router) from now on; the log starts again.
+    pub(super) fn link_watch(&mut self, host: Option<String>) {
+        self.link.host = host;
+        self.link.samples.clear();
+        self.link.started = false;
+        self.link_worker = None;
     }
 
     /// Return on the Ping page: start a run, or stop the one in progress.
@@ -360,6 +418,106 @@ impl Interceptor {
 
     pub(super) fn ping_set_target(&mut self, t: Target) {
         self.ping.target = t;
+        self.ping_restart_if_running();
+    }
+
+    /// N: the next target, in the order the page lists them: router, each DNS server, 1.1.1.1,
+    /// then the recent addresses (typed, or LAN devices pinged), and round again.
+    pub(super) fn ping_next_target(&mut self) {
+        let mut all = vec![Target::Router];
+        all.extend((0..self.ping.dns.len()).map(Target::Dns));
+        all.push(Target::Internet);
+        all.extend(self.ping.recent.iter().cloned().map(Target::Host));
+        let i = all.iter().position(|t| *t == self.ping.target).map_or(0, |i| (i + 1) % all.len());
+        self.ping_set_target(all[i].clone());
+    }
+
+    /// Ping `host` now: it becomes the target and the first recent address.
+    pub(super) fn ping_host(&mut self, host: &str) {
+        self.ping.remember(host);
+        self.save_ping_recent();
+        self.ping.target = Target::Host(host.to_string());
+        self.ping.running = false;
+        self.ping_worker = None;
+        self.ping.reset();
+        self.ping_toggle();
+    }
+
+    /// T: type an address (the editor starts from the current address when it is a typed one).
+    pub(super) fn ping_edit_open(&mut self) {
+        let start = match &self.ping.target {
+            Target::Host(h) => h.clone(),
+            _ => String::new(),
+        };
+        self.ping.edit = Some(start);
+        self.ping.err = None;
+    }
+
+    /// Keys while typing an address: every key that types is text (F / X / Z / C too, so the raw
+    /// key is matched); Return pings it, Backspace deletes, Esc closes the editor.
+    pub(super) fn ping_edit_key(&mut self, key: Keycode) {
+        match key {
+            Keycode::Return | Keycode::KpEnter => {
+                let text = self.ping.edit.clone().unwrap_or_default();
+                match parse_host(&text) {
+                    Ok(h) => {
+                        self.ping.edit = None;
+                        self.ping_host(&h);
+                    }
+                    Err(e) => self.ping.err = Some(e.into()),
+                }
+            }
+            Keycode::Backspace => {
+                if let Some(t) = self.ping.edit.as_mut() {
+                    t.pop();
+                }
+                self.ping.err = None;
+            }
+            Keycode::Escape => {
+                self.ping.edit = None;
+                self.ping.err = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Typed characters of the address editor (only what an address can hold).
+    pub(super) fn ping_text(&mut self, text: &str) {
+        if let Some(e) = self.ping.edit.as_mut() {
+            for c in text.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '_')) {
+                if e.len() < HOST_MAX {
+                    e.push(c);
+                }
+            }
+            self.ping.err = None;
+        }
+    }
+
+    /// The recent addresses, read once (not under the mock, which never touches HOME).
+    pub(super) fn load_ping_recent(&mut self) {
+        if self.mock {
+            return;
+        }
+        if let Some(text) = ping_recent_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+            self.ping.recent = text.lines().filter_map(|l| parse_host(l).ok()).take(RECENT_MAX).collect();
+        }
+    }
+
+    fn save_ping_recent(&self) {
+        if self.mock {
+            return;
+        }
+        if let Some(p) = ping_recent_path() {
+            if let Some(d) = p.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let _ = std::fs::write(p, self.ping.recent.join("\n") + "\n");
+        }
+    }
+
+    /// The number of pings of a run (menu).
+    pub(super) fn ping_next_count(&mut self) {
+        self.ping.count_idx = (self.ping.count_idx + 1) % PING_COUNTS.len();
         self.ping_restart_if_running();
     }
 
@@ -430,27 +588,40 @@ impl Interceptor {
         } else if pv.done() {
             "done".to_string()
         } else {
-            "Return: start".to_string()
+            "ready".to_string()
         };
         let count = pv.count();
         let ms = |v: f32| if v >= 100.0 { format!("{v:.0} ms") } else { format!("{v:.1} ms") };
         let last = pv.samples.back().map(|s| s.map_or_else(|| "lost".to_string(), ms)).unwrap_or_else(|| "-".into());
+        let to = match &pv.edit {
+            Some(t) => format!("{t}_"),
+            None => format!("{} {}", i18n::tr_s(pv.target_name()), host),
+        };
+        let state = if pv.edit.is_some() && pv.err.is_none() { i18n::tr_s("Type an address") } else { state };
         let rows: Vec<(&str, String)> = vec![
-            ("To", format!("{} {}", i18n::tr_s(pv.target_name()), host)),
+            ("To", to),
             ("Count", if count == 0 { "until stopped".into() } else { format!("{count}") }),
             ("Sent", format!("{}", pv.sent)),
             ("Loss", if pv.sent == 0 { "-".into() } else { format!("{:.0}%  ({})", pv.loss_pct(), pv.lost) }),
             ("Last", last),
-            ("Min", if pv.received() > 0 { ms(pv.min) } else { "-".into() }),
             ("Avg", pv.avg().map_or_else(|| "-".into(), ms)),
-            ("Max", if pv.received() > 0 { ms(pv.max) } else { "-".into() }),
+            // One row for both (the footer of keys takes the body's last row).
+            ("Range", if pv.received() > 0 { format!("{:.1} / {}", pv.min, ms(pv.max)) } else { "-".into() }),
         ];
-        for (i, (k, v)) in rows.iter().enumerate() {
+        for (i, (k, v)) in rows.iter().enumerate().take(body_rows() as usize) {
             let mut row = row_rect(i as i32);
             row.set_width(ETH_COL_W as u32);
             zebra(c, p, row, i);
             ctx.fs.draw_text(c, row.x() + 4, row.y() + 1, &i18n::tr_s(k), p.faint);
-            let v = chrome::fit_text(ctx.fs, v, ETH_COL_W - 44);
+            let v = if i == 0 && pv.edit.is_some() {
+                // The address being typed: a frame around it, its newest characters in view.
+                let field = Rect::new(row.x() + 40, row.y() + 1, (ETH_COL_W - 44) as u32, (ROW - 2) as u32);
+                ui::fill_rect(c, field, p.paper);
+                ui::draw_rect(c, field, p.ink);
+                tail_fit(ctx.fs, v, ETH_COL_W - 50)
+            } else {
+                chrome::fit_text(ctx.fs, v, ETH_COL_W - 44)
+            };
             right_text(c, ctx, row.right() - 4, row.y(), &v, p.ink);
         }
         vsep(c, p, LIST_X + 40, 0);
@@ -483,8 +654,9 @@ impl Interceptor {
     pub(super) fn draw_link(&mut self, c: &mut Canvas, ctx: &Ctx, p: &Pal) {
         let lk = &self.link;
         let last = lk.samples.back().copied();
-        let left = match (&lk.ssid, last.and_then(|s| s.signal)) {
-            (Some(s), _) => format!("Link  {s}"),
+        let left = match (&lk.host, &lk.ssid) {
+            (Some(h), _) => format!("{} {h}", i18n::tr_s("Watching")),
+            (None, Some(s)) => format!("Link  {s}"),
             _ => "Link  not connected".to_string(),
         };
         let mut right = String::new();
@@ -494,7 +666,7 @@ impl Interceptor {
             }
             match s.rtt {
                 Some(v) => right.push_str(&format!("  {v:.1} ms")),
-                None if self.ping.router.is_some() || self.mock => right.push_str("  lost"),
+                None if self.ping.router.is_some() || self.link.host.is_some() || self.mock => right.push_str("  lost"),
                 None => {}
             }
         }
@@ -551,7 +723,7 @@ impl Interceptor {
             Some(e) => e.clone(),
             None => format!("{} networks", self.ports.wifi.len()),
         };
-        header_band(c, ctx, p, 0, "Channel load  (V: list)", &right);
+        header_band(c, ctx, p, 0, "Channel load", &right);
         let g = Rect::new(LIST_X + 4, BODY_Y + ROW + 4, (list_w() - 8) as u32, (body_h() - ROW - 8 - 16) as u32);
         ui::fill_rect(c, g, p.paper);
         if load.is_empty() {
@@ -677,13 +849,19 @@ mod tests {
         a.set_page(PAGE_PING);
         a.tick(&ctx); // reads Settings > Network's router and DNS
         assert_eq!(a.ping.router.as_deref(), Some("192.168.3.1"));
-        a.key(Keycode::I, Mod::NOMOD, false, &ctx);
-        assert_eq!(a.ping.host().as_deref(), Some("1.1.1.1"));
-        a.key(Keycode::D, Mod::NOMOD, false, &ctx);
-        assert_eq!(a.ping.target, Target::Dns(0));
-        a.key(Keycode::R, Mod::NOMOD, false, &ctx);
+        // N goes through the targets in the page's order and round again.
         assert_eq!(a.ping.target, Target::Router);
         a.key(Keycode::N, Mod::NOMOD, false, &ctx);
+        assert_eq!(a.ping.target, Target::Dns(0));
+        for _ in 1..a.ping.dns.len() {
+            a.key(Keycode::N, Mod::NOMOD, false, &ctx);
+        }
+        a.key(Keycode::N, Mod::NOMOD, false, &ctx);
+        assert_eq!(a.ping.host().as_deref(), Some("1.1.1.1"));
+        a.key(Keycode::N, Mod::NOMOD, false, &ctx);
+        assert_eq!(a.ping.target, Target::Router);
+        // The number of pings is in the menu.
+        a.menu_action("ping_count", &ctx);
         assert_eq!(a.ping.count(), 30);
         a.key(Keycode::Return, Mod::NOMOD, false, &ctx);
         assert!(a.ping.running);
@@ -692,6 +870,77 @@ mod tests {
         a.set_page(PAGE_WIFI);
         a.key(Keycode::V, Mod::NOMOD, false, &ctx);
         assert!(a.wifi_chan);
+    }
+
+    #[test]
+    fn only_addresses_get_through() {
+        assert_eq!(parse_host(" example.com "), Ok("example.com".into()));
+        assert_eq!(parse_host("192.168.3.20"), Ok("192.168.3.20".into()));
+        assert_eq!(parse_host("fe80::1"), Ok("fe80::1".into()));
+        assert_eq!(parse_host(""), Err("Type an address"));
+        assert!(parse_host("-f").is_err(), "never an option of ping");
+        assert!(parse_host("a b").is_err() && parse_host("a;b").is_err());
+        assert!(parse_host(&"a".repeat(254)).is_err());
+    }
+
+    #[test]
+    fn recent_addresses_are_newest_first_once_and_five_at_most() {
+        let mut p = PingView::new();
+        for h in ["a", "b", "c", "a", "d", "e", "f"] {
+            p.remember(h);
+        }
+        assert_eq!(p.recent, ["f", "e", "d", "a", "c"]);
+    }
+
+    #[test]
+    fn a_typed_address_is_pinged_and_joins_the_targets() {
+        let fs = crate::font::FontSystem::new();
+        let tm = crate::theme::ThemeManager::new(crate::theme::Theme::load_from_yaml("assets/themes/theme-paper.yaml").unwrap());
+        let sys = crate::system::mock::MockBackend::new();
+        let ctx = Ctx { fs: &fs, tm: &tm, sys: &sys, now: chrono::Local::now() };
+        let mut a = Interceptor::with_side(true, Side::Wireless);
+        a.open_group(0);
+        a.set_page(PAGE_PING);
+        a.tick(&ctx);
+        assert!(a.footer_hints(&fs).0.iter().any(|(k, _)| k == "T"), "the footer offers T");
+        a.key(Keycode::T, Mod::NOMOD, false, &ctx);
+        assert_eq!(a.ping.edit.as_deref(), Some(""));
+        assert_eq!(a.hints().iter().map(|h| h.key).collect::<Vec<_>>(), ["Return", "Backspace", "Esc"]);
+        // Return with nothing typed: the editor stays, with a message.
+        a.key(Keycode::Return, Mod::NOMOD, false, &ctx);
+        assert!(a.ping.edit.is_some() && a.ping.err.is_some());
+        // Letters, digits and F / X / Z / C are text, not tabs or commands; junk is left out.
+        for k in [Keycode::F, Keycode::X, Keycode::Num2, Keycode::N, Keycode::Escape] {
+            if k != Keycode::Escape {
+                a.key(k, Mod::NOMOD, false, &ctx);
+            }
+        }
+        a.text("fxz9.c$ h", &ctx);
+        assert_eq!((a.page, a.ping.edit.as_deref()), (PAGE_PING, Some("fxz9.ch")));
+        a.key(Keycode::Backspace, Mod::NOMOD, false, &ctx);
+        a.text("om", &ctx);
+        a.key(Keycode::Return, Mod::NOMOD, false, &ctx);
+        assert_eq!(a.ping.edit, None);
+        assert_eq!(a.ping.target, Target::Host("fxz9.com".into()));
+        assert!(a.ping.running, "Return pings it at once");
+        assert_eq!(a.ping.recent, ["fxz9.com"]);
+        // N goes round the fixed targets, then the recent address.
+        let mut seen = Vec::new();
+        for _ in 0..(3 + a.ping.dns.len()) {
+            a.key(Keycode::N, Mod::NOMOD, false, &ctx);
+            seen.push(a.ping.target.clone());
+        }
+        assert_eq!(seen.last(), Some(&Target::Host("fxz9.com".into())));
+        // Esc closes the editor and keeps the target; the next Esc leaves the page as usual.
+        a.key(Keycode::T, Mod::NOMOD, false, &ctx);
+        assert_eq!(a.ping.edit.as_deref(), Some("fxz9.com"), "starts from the typed address");
+        a.key(Keycode::Escape, Mod::NOMOD, false, &ctx);
+        assert_eq!((a.ping.edit.is_none(), a.group.is_some()), (true, true));
+        // The menu lists the recent address and pings it.
+        a.ping_set_target(Target::Router);
+        assert!(a.menu().iter().any(|m| m.id == "ping_recent:0" && m.label == "Ping: fxz9.com"));
+        a.menu_action("ping_recent:0", &ctx);
+        assert_eq!(a.ping.target, Target::Host("fxz9.com".into()));
     }
 
     #[test]

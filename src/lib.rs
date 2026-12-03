@@ -4,6 +4,7 @@
 pub mod app;
 pub mod assets;
 pub mod bdf;
+pub mod bootscreen;
 pub mod dither;
 pub mod font;
 pub mod gfx;

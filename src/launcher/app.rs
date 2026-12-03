@@ -71,6 +71,15 @@ pub trait LauncherApp {
     /// A key press (not auto-repeat unless `repeat`). Esc is delivered too.
     fn key(&mut self, key: Keycode, mods: Mod, repeat: bool, ctx: &Ctx) -> AppAction;
 
+    /// A key was let go (MIDI keys end their note). Most apps need only [`LauncherApp::key`].
+    fn key_up(&mut self, _key: Keycode) {}
+
+    /// Keep the screen on (and unlocked) without keys being pressed: a meter being watched, a
+    /// tone playing. The shell's screen timeout and auto lock wait while this is true.
+    fn keep_awake(&self) -> bool {
+        false
+    }
+
     /// Open this file (another app asked via [`AppAction::Open`]). Called right after `make`.
     fn open_path(&mut self, _path: &Path) -> Result<(), String> {
         Err("This app cannot open files".into())
@@ -95,6 +104,12 @@ pub trait LauncherApp {
     /// when shown). Empty = Help shows only the keys every screen shares.
     fn help(&self) -> Vec<(String, String)> {
         Vec::new()
+    }
+
+    /// The app draws the key hints itself, in a row of its own (Interceptor, Devices, MIDI): the
+    /// host then does not slide its row in over it ([`crate::launcher::keyhints`]).
+    fn draws_key_hints(&self) -> bool {
+        false
     }
 
     /// A compact text description of what the app shows right now (for the Agent's

@@ -5,6 +5,7 @@
 //! The UI only talks to the [`Backend`] trait, so it runs unchanged on a Mac
 //! with [`mock::MockBackend`].
 
+pub mod bootunit;
 pub mod config;
 pub mod lan;
 pub mod linux;
@@ -32,6 +33,8 @@ pub struct WifiStatus {
     pub dns: Vec<String>,
     /// Default gateway (the router).
     pub gateway: Option<String>,
+    /// Wi-Fi power saving of the connection (None: not connected, or not known).
+    pub powersave: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +100,13 @@ pub trait Backend: Send + Sync {
     fn airplane(&self) -> bool;
     /// On switches every radio off (remembering Wi-Fi/Bluetooth); off restores what was on before.
     fn set_airplane(&self, on: bool) -> R<()>;
+    /// Wi-Fi power saving on or off for every saved Wi-Fi network (NetworkManager's
+    /// `802-11-wireless.powersave`), applied to the one in use at once. Off keeps the link steady
+    /// (the Cardputer Zero's radio drops packets and stalls with it on) for a little more battery.
+    /// Blocking: call from a worker thread.
+    fn set_wifi_powersave(&self, _on: bool) -> R<()> {
+        Err("Not available here".into())
+    }
     /// Blocking (several seconds): call from a worker thread.
     fn wifi_scan(&self) -> R<Vec<Ap>>;
     /// Blocking: call from a worker thread.
@@ -138,4 +148,14 @@ pub trait Backend: Send + Sync {
     fn poweroff(&self) -> R<()>;
     /// Stop Harbour and start the official launcher service.
     fn switch_to_official_launcher(&self) -> R<()>;
+
+    /// Harbour opens at startup instead of the official launcher (None: not known here).
+    fn harbour_at_boot(&self) -> Option<bool> {
+        None
+    }
+
+    /// Turn "Open Harbour at startup" on or off (see [`bootunit`]).
+    fn set_harbour_at_boot(&self, _on: bool) -> R<()> {
+        Err("Not available here".into())
+    }
 }

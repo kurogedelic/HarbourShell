@@ -2090,8 +2090,12 @@ impl Music {
                 draw_progress(c, ctx, r, pr.fraction(), &crate::launcher::i18n::tr_s(&format!("Loading... {tagged} / {found}")));
             }
         } else if self.tracks.is_empty() {
+            // Why it is empty (ink), then what to do (faint), as every empty page says it.
             let msg = self.error.clone().unwrap_or_else(|| "No music in ~/Music".into());
-            fs.draw_text(c, area.x() + 6, area.y() + 4, &crate::launcher::i18n::tr_s(&msg), faint);
+            fs.draw_text(c, area.x() + 6, area.y() + 4, &crate::launcher::i18n::tr_s(&msg), ink);
+            if self.error.is_none() {
+                fs.draw_text(c, area.x() + 6, area.y() + 4 + grid::ROW_H, &crate::launcher::i18n::tr_s("Copy audio files there (Files can)."), faint);
+            }
         }
         let playing = self.playing.as_ref().map(|p| p.index);
         for (n, t) in self.tracks.iter().enumerate().skip(self.scroll).take(visible()) {

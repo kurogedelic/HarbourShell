@@ -38,17 +38,25 @@ struct Voice {
     gain: f32,
 }
 
+/// Sound made while it plays (a test tone), not read from a buffer: it fills each block itself.
+pub trait Source: Send {
+    /// Write the next `out.len()` samples (mono, -1..1).
+    fn fill(&mut self, out: &mut [f32]);
+}
+
 /// Everything that is sounding, mixed by the audio callback.
 #[derive(Default)]
 pub struct Mixer {
     voices: Vec<Voice>,
     ui_on: bool,
     ui_gain: f32,
+    source: Option<Box<dyn Source>>,
+    scratch: Vec<f32>,
 }
 
 impl Mixer {
     pub fn new() -> Self {
-        Mixer { voices: Vec::new(), ui_on: true, ui_gain: LEVELS[1] }
+        Mixer { voices: Vec::new(), ui_on: true, ui_gain: LEVELS[1], source: None, scratch: Vec::new() }
     }
 
     fn add(&mut self, id: u64, data: Arc<[f32]>, looping: bool, gain: f32) {
@@ -88,6 +96,16 @@ impl Mixer {
             }
         }
         self.voices.retain(|v| v.looping || v.pos < v.data.len());
+        if let Some(src) = self.source.as_mut() {
+            if self.scratch.len() < out.len() {
+                self.scratch.resize(out.len(), 0.0);
+            }
+            let buf = &mut self.scratch[..out.len()];
+            src.fill(buf);
+            for (o, v) in out.iter_mut().zip(buf.iter()) {
+                *o += *v;
+            }
+        }
         out.iter_mut().for_each(|s| *s = s.clamp(-1.0, 1.0));
     }
 
@@ -185,6 +203,20 @@ pub fn play_loop(samples: Vec<f32>) -> Option<u64> {
     let m = MIXER.get()?;
     m.lock().ok()?.add(id, Arc::from(samples), true, 1.0);
     Some(id)
+}
+
+/// Play `src` until it is replaced or cleared (None). false without a device.
+pub fn set_source(src: Option<Box<dyn Source>>) -> bool {
+    if !available() {
+        return false;
+    }
+    match MIXER.get().and_then(|m| m.lock().ok()) {
+        Some(mut m) => {
+            m.source = src;
+            true
+        }
+        None => false,
+    }
 }
 
 /// Stop a loop from [`play_loop`].

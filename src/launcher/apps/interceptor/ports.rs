@@ -26,6 +26,8 @@ use crate::system::ExtPort;
 
 pub enum PortEv {
     Wifi(Result<Vec<WifiNet>, String>),
+    /// The networks the system listed last, before its own fresh scan is done.
+    WifiCached(Vec<WifiNet>),
     /// The port is open; this is the handle to write to (the thread reads its own clone).
     SerOpened(File),
     SerRx(Vec<u8>),
@@ -102,20 +104,39 @@ pub fn wifi_band(chan: u32) -> &'static str {
     }
 }
 
+/// One real scan when the page opens (and on R, which starts the page again); after that only
+/// the list the system keeps. The BCM43439 of the Cardputer Zero timed out (-110) for minutes
+/// while the page asked for a scan every 6 s ("--rescan auto") with BLE scanning nearby.
+pub(super) fn wifi_rescan_arg(first: bool) -> &'static str {
+    if first {
+        "yes"
+    } else {
+        "no"
+    }
+}
+
 fn start_wifi(tx: Sender<Ev>) -> Worker {
     let w = Worker::new();
     let stop = w.stop.clone();
     std::thread::spawn(move || {
-        let mut first = true;
-        while !stop.load(Ordering::SeqCst) {
-            let rescan = if first { "yes" } else { "auto" };
-            first = false;
+        let list = |rescan: &str| {
             let args = ["-t", "-f", "IN-USE,SSID,BSSID,CHAN,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", rescan];
             match Command::new("nmcli").args(args).stdin(Stdio::null()).stderr(Stdio::null()).output() {
-                Ok(o) if o.status.success() => send(&tx, PortEv::Wifi(Ok(parse_nmcli_wifi(&String::from_utf8_lossy(&o.stdout))))),
-                Ok(_) => send(&tx, PortEv::Wifi(Err("Wi-Fi is off or busy".into()))),
-                Err(_) => send(&tx, PortEv::Wifi(Err("nmcli not available".into()))),
+                Ok(o) if o.status.success() => Ok(parse_nmcli_wifi(&String::from_utf8_lossy(&o.stdout))),
+                Ok(_) => Err("Wi-Fi is off or busy".to_string()),
+                Err(_) => Err("nmcli not available".to_string()),
             }
+        };
+        // What the system already knows comes at once (a fresh scan takes several seconds).
+        if let Ok(v) = list("no") {
+            if !v.is_empty() {
+                send(&tx, PortEv::WifiCached(v));
+            }
+        }
+        let mut first = true;
+        while !stop.load(Ordering::SeqCst) {
+            send(&tx, PortEv::Wifi(list(wifi_rescan_arg(first))));
+            first = false;
             sleep_unless(&stop, 6000);
         }
     });
@@ -127,6 +148,8 @@ fn start_wifi(tx: Sender<Ev>) -> Worker {
 pub const BAUDS: [u32; 8] = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
 pub const EOLS: [(&str, &[u8]); 4] = [("LF", b"\n"), ("CR", b"\r"), ("CRLF", b"\r\n"), ("none", b"")];
 const GROVE_TTY: &str = "/dev/ttyS0";
+/// Where the kernel lists the I2C devices it knows.
+const I2C_SYSFS: &str = "/sys/bus/i2c/devices";
 const GROVE_FUN: &str = "/sys/class/leds/grove_fun/brightness";
 
 /// The Grove port's function: Some(true) = I2C, Some(false) = UART, None = unknown.
@@ -240,6 +263,9 @@ pub struct SerialView {
     pub hex: bool,
     /// Asked to be open (the worker opens it).
     pub want_open: bool,
+    /// A port another page asked for (a USB card's "Open in Serial"): chosen and opened when the
+    /// page lists its ports.
+    pub want_path: Option<String>,
     /// Open: `file` is the write handle (None in mock mode).
     opened: bool,
     file: Option<File>,
@@ -264,6 +290,7 @@ impl SerialView {
             eol: 0,
             hex: false,
             want_open: false,
+            want_path: None,
             opened: false,
             file: None,
             err: None,
@@ -455,38 +482,6 @@ pub fn parse_i2cdetect(text: &str) -> Vec<(u8, bool)> {
     v
 }
 
-/// What usually answers at an I2C address (a guess: many parts share addresses).
-pub fn i2c_hint(addr: u8) -> &'static str {
-    match addr {
-        0x10 | 0x11 => "ES8388 / ES8389 codec",
-        0x1E => "HMC5883L compass",
-        0x20..=0x22 | 0x24..=0x26 => "MCP23017 / PCF8574 GPIO",
-        0x27 => "PCF8574 LCD backpack",
-        0x23 => "BH1750 light",
-        0x29 => "VL53L0X / TCS34725",
-        0x38 => "AHT20 / AHT10",
-        0x39 => "APDS-9960",
-        0x3C | 0x3D => "SSD1306 / SH1106 OLED",
-        0x40 => "INA219 / PCA9685 / HTU21",
-        0x44 | 0x45 => "SHT3x / SHT4x",
-        0x48..=0x4B => "ADS1115 / TMP102",
-        0x50 | 0x52..=0x54 | 0x56 => "EEPROM",
-        0x51 => "PCF8563 RTC / EEPROM",
-        0x55 => "BQ27220 fuel gauge",
-        0x57 => "EEPROM / MAX30102",
-        0x5A => "MLX90614 / MPR121",
-        0x5C => "AM2320",
-        0x60 => "MCP4725 / Si1145",
-        0x62 => "SCD4x CO2",
-        0x68 => "DS3231 / MPU6050 / BMI270",
-        0x69 => "MPU6050 / BMI270 (alt)",
-        0x6A | 0x6B => "LSM6DS3 / QMI8658",
-        0x70 => "TCA9548A mux",
-        0x76 | 0x77 => "BME280 / BMP280",
-        _ => "",
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum I2cState {
     Idle,
@@ -498,8 +493,43 @@ pub enum I2cState {
 pub struct I2cView {
     pub buses: Vec<String>,
     pub bus: usize,
+    /// The user picked the bus (N); until then the page opens on a bus with devices on it.
+    pub chosen: bool,
     pub found: Vec<(u8, bool)>,
     pub state: I2cState,
+    /// What the kernel calls the devices it drives on this bus ("es8390 (everest)"): a fact,
+    /// shown instead of the table's guess.
+    pub kernel: std::collections::HashMap<u8, String>,
+}
+
+/// The devices the kernel knows on bus `n` (`<sysfs>/<n>-00aa/`): the device tree's
+/// compatible string ("everest,es8390" -> "es8390 (everest)"), else its name.
+pub fn i2c_kernel_names(sysfs: &Path, n: &str) -> std::collections::HashMap<u8, String> {
+    let mut m = std::collections::HashMap::new();
+    let Ok(rd) = std::fs::read_dir(sysfs) else { return m };
+    for e in rd.filter_map(|e| e.ok()) {
+        let f = e.file_name().to_string_lossy().to_string();
+        let Some(addr) = f.strip_prefix(&format!("{n}-")).and_then(|a| u16::from_str_radix(a, 16).ok()).filter(|a| *a < 0x80) else { continue };
+        let read = |p: &str| std::fs::read_to_string(e.path().join(p)).ok().map(|s| s.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string()).filter(|s| !s.is_empty());
+        let label = match read("of_node/compatible").and_then(|c| c.split('\0').next().map(str::to_string)) {
+            Some(c) => match c.split_once(',') {
+                Some((vendor, part)) => format!("{part} ({vendor})"),
+                None => c,
+            },
+            None => match read("name") {
+                Some(n) => n,
+                None => continue,
+            },
+        };
+        m.insert(addr as u8, label);
+    }
+    m
+}
+
+/// The bus to open first: the first one with a device the kernel knows (the built-in bus),
+/// else the first one.
+fn busy_bus(buses: &[String], sysfs: &Path) -> usize {
+    buses.iter().position(|b| !i2c_kernel_names(sysfs, b.trim_start_matches("i2c-")).is_empty()).unwrap_or(0)
 }
 
 fn list_i2c() -> Vec<String> {
@@ -744,6 +774,8 @@ pub struct Ports {
     pub wifi: Vec<WifiNet>,
     pub wifi_err: Option<String>,
     pub wifi_known: bool,
+    /// The list is the system's last one; a fresh scan is still going.
+    pub wifi_scanning: bool,
     pub serial: SerialView,
     pub i2c: I2cView,
     pub gpio: Vec<GpioChip>,
@@ -767,8 +799,9 @@ impl Ports {
             wifi: Vec::new(),
             wifi_err: None,
             wifi_known: false,
+            wifi_scanning: false,
             serial: SerialView::new(),
-            i2c: I2cView { buses: Vec::new(), bus: 0, found: Vec::new(), state: I2cState::Idle },
+            i2c: I2cView { buses: Vec::new(), bus: 0, chosen: false, found: Vec::new(), state: I2cState::Idle, kernel: Default::default() },
             gpio: Vec::new(),
             gpio_chip: 0,
             gpio_err: None,
@@ -860,6 +893,13 @@ impl Ports {
             PAGE_SER => {
                 self.serial.set_ports(list_serial());
                 self.last_ports = Instant::now();
+                if let Some(path) = self.serial.want_path.take() {
+                    if let Some(i) = self.serial.ports.iter().position(|p| p.path == path) {
+                        self.serial.port = i;
+                        self.serial.want_open = true;
+                        self.serial.err = None;
+                    }
+                }
                 if !self.serial.want_open {
                     return None;
                 }
@@ -873,6 +913,9 @@ impl Ports {
             }
             PAGE_I2C => {
                 self.i2c.buses = list_i2c();
+                if !self.i2c.chosen {
+                    self.i2c.bus = busy_bus(&self.i2c.buses, Path::new(I2C_SYSFS));
+                }
                 self.i2c.bus = self.i2c.bus.min(self.i2c.buses.len().saturating_sub(1));
                 let bus = self.i2c.buses.get(self.i2c.bus)?.clone();
                 self.i2c.state = I2cState::Scanning;
@@ -893,8 +936,16 @@ impl Ports {
 
     pub fn apply(&mut self, e: PortEv, _now_ms: u64) {
         match e {
+            PortEv::WifiCached(v) => {
+                if !self.wifi_known {
+                    self.wifi = v;
+                    self.wifi_known = true;
+                    self.wifi_scanning = true;
+                }
+            }
             PortEv::Wifi(r) => {
                 self.wifi_known = true;
+                self.wifi_scanning = false;
                 match r {
                     Ok(v) => {
                         self.wifi = v;
@@ -923,6 +974,7 @@ impl Ports {
             }
             PortEv::I2c(bus, r) => {
                 if self.i2c.buses.get(self.i2c.bus) == Some(&bus) {
+                    self.i2c.kernel = i2c_kernel_names(Path::new(I2C_SYSFS), bus.trim_start_matches("i2c-"));
                     match r {
                         Ok(v) => {
                             self.i2c.found = v;
@@ -1000,6 +1052,7 @@ impl Ports {
             (PAGE_WIFI, "wifi_scan") | (PAGE_W1, "w1_scan") | (PAGE_I2C, "i2c_scan") => self.restart = true,
             (PAGE_I2C, "i2c_bus") => {
                 if !self.i2c.buses.is_empty() {
+                    self.i2c.chosen = true;
                     self.i2c.bus = (self.i2c.bus + 1) % self.i2c.buses.len();
                     self.i2c.found.clear();
                     self.i2c.state = I2cState::Idle;
@@ -1055,18 +1108,18 @@ impl Ports {
 
     /// A key on one of these pages. Returns true when it was used.
     pub fn key(&mut self, page: usize, k: Keycode, ctx: &Ctx) -> bool {
+        // The shared rules: R scans or reads again, N is the next source (bus, chip, port), V
+        // switches the view, Return is the page's main action. Settings without a key are in the menu.
         let id = match (page, k) {
-            (PAGE_WIFI, Keycode::Return) => "wifi_scan",
-            (PAGE_W1, Keycode::Return) => "w1_scan",
-            (PAGE_I2C, Keycode::Return) => "i2c_bus",
+            (PAGE_WIFI, Keycode::R) => "wifi_scan",
+            (PAGE_W1, Keycode::R) => "w1_scan",
+            (PAGE_I2C, Keycode::N) => "i2c_bus",
             (PAGE_I2C, Keycode::R) => "i2c_scan",
-            (PAGE_GPIO, Keycode::Return) => "gpio_chip",
+            (PAGE_GPIO, Keycode::N) => "gpio_chip",
             (PAGE_GROVE, Keycode::Return) => "grove_5v",
             (PAGE_SER, Keycode::Return) => "ser_open",
-            (PAGE_SER, Keycode::P) => "ser_port",
-            (PAGE_SER, Keycode::B) => "ser_baud",
-            (PAGE_SER, Keycode::H) => "ser_hex",
-            (PAGE_SER, Keycode::E) => "ser_eol",
+            (PAGE_SER, Keycode::N) => "ser_port",
+            (PAGE_SER, Keycode::V) => "ser_hex",
             _ => return false,
         };
         self.act(page, id, ctx)
@@ -1075,7 +1128,7 @@ impl Ports {
     /// The page's own menu items.
     pub fn menu(&self, page: usize) -> Vec<MenuItem> {
         match page {
-            PAGE_WIFI => vec![MenuItem::new("wifi_scan", "Wi-Fi: scan again (Return)")],
+            PAGE_WIFI => vec![MenuItem::new("wifi_scan", "Wi-Fi: scan again (R)")],
             PAGE_GROVE => vec![
                 MenuItem::new("grove_5v", "Grove: 5V on / off (Return)"),
                 MenuItem::new("grove_fun", "Grove: switch UART / I2C"),
@@ -1084,21 +1137,25 @@ impl Ports {
             ],
             PAGE_SER => vec![
                 MenuItem::new("ser_open", if self.serial.opened || self.serial.want_open { "Serial: close (Return)" } else { "Serial: open (Return)" }),
-                MenuItem::new("ser_port", "Serial: next port (P)"),
-                MenuItem::new("ser_baud", "Serial: next speed (B)"),
-                MenuItem::new("ser_eol", "Serial: next line ending (E)"),
-                MenuItem::new("ser_hex", "Serial: text / hex (H)"),
+                MenuItem::new("ser_port", "Serial: next port (N)"),
+                MenuItem::new("ser_baud", "Serial: next speed"),
+                MenuItem::new("ser_eol", "Serial: next line ending"),
+                MenuItem::new("ser_hex", "Serial: text / hex (V)"),
             ],
-            PAGE_I2C => vec![MenuItem::new("i2c_scan", "I2C: scan again (R)"), MenuItem::new("i2c_bus", "I2C: next bus (Return)")],
-            PAGE_GPIO => vec![MenuItem::new("gpio_chip", "GPIO: next chip (Return)")],
-            PAGE_W1 => vec![MenuItem::new("w1_scan", "1-Wire: read again (Return)")],
+            PAGE_I2C => vec![MenuItem::new("i2c_scan", "I2C: scan again (R)"), MenuItem::new("i2c_bus", "I2C: next bus (N)")],
+            PAGE_GPIO => vec![MenuItem::new("gpio_chip", "GPIO: next chip (N)")],
+            PAGE_W1 => vec![MenuItem::new("w1_scan", "1-Wire: read again (R)")],
             _ => Vec::new(),
         }
     }
 
     /// A menu choice; true when the page's worker must restart.
-    pub fn menu_action(&mut self, page: usize, id: &str, ctx: &Ctx) -> bool {
-        self.act(page, id, ctx) && std::mem::take(&mut self.restart)
+    /// A menu item of these pages: None when `id` is not one of theirs, else whether the page's
+    /// worker has to start again.
+    pub fn menu_action(&mut self, page: usize, id: &str, ctx: &Ctx) -> Option<bool> {
+        let handled = self.act(page, id, ctx);
+        let restart = std::mem::take(&mut self.restart);
+        handled.then_some(restart)
     }
 
     /// Per frame: a quiet port shows its unfinished line; the Grove page reads the 5 V rail; the
@@ -1183,16 +1240,28 @@ impl Interceptor {
 
     pub(super) fn draw_wifi(&mut self, c: &mut Canvas, ctx: &Ctx, p: &Pal) {
         if !self.ports.wifi_known {
-            return self.explain(c, ctx, p, "Scanning...", &[]);
+            self.explain(c, ctx, p, "", &["Looking for networks; this takes a few seconds.".to_string()]);
+            // The wait is the round indicator in the header, where the title was.
+            let r = row_rect(0);
+            widgets::draw_spinner(c, r.x() + 4 + 6, r.y() + r.height() as i32 / 2 - 1, 12, widgets::busy_phase(), p.ink, p.faint);
+            self.drew_busy = true;
+            return;
         }
         let joined = self.ports.wifi.iter().find(|n| n.in_use).map(|n| n.ssid.clone());
         let right = match &self.ports.wifi_err {
             Some(e) => e.clone(),
             None => format!("{} networks", self.ports.wifi.len()),
         };
+        // A scan in progress: the small round indicator at the right end, after the count.
+        let scanning = self.ports.wifi_err.is_none() && self.ports.wifi_scanning;
+        let pad = if scanning { 16 } else { 0 };
         match joined {
-            Some(s) => band_at(c, ctx, p, row_rect(0), &format!("Wi-Fi  {s}"), &right),
-            None => header_band(c, ctx, p, 0, "Not connected", &right),
+            Some(s) => band_pad(c, ctx, p, row_rect(0), &format!("Wi-Fi  {s}"), &right, pad),
+            None => band_pad(c, ctx, p, row_rect(0), "Not connected", &right, pad),
+        }
+        if scanning {
+            band_spinner(c, p, row_rect(0));
+            self.drew_busy = true;
         }
         let vis = (body_rows() - 1) as usize;
         let total = self.ports.wifi.len();
@@ -1301,8 +1370,8 @@ impl Interceptor {
                 None => i18n::tr_s("unknown"),
             }),
             ("Selected by", format!("GPIO4 ({})", line_of(4))),
-            ("GPIO14 (TX)", line_of(14)),
-            ("GPIO15 (RX)", line_of(15)),
+            // TX / RX in one row (the footer of keys takes the body's last row).
+            ("GPIO14 / 15", format!("{} / {}", line_of(14), line_of(15))),
             ("Serial", ser_state),
         ];
         for (i, (k, v)) in rows.iter().enumerate() {
@@ -1341,6 +1410,9 @@ impl Interceptor {
         let end = total - self.scroll[PAGE_SER];
         let start = end.saturating_sub(vis);
         let s = &self.ports.serial;
+        if total == 0 && !s.is_open() && !s.want_open {
+            empty_note(c, ctx, p, 1, "The port is closed.", "Press Return to open it; N picks another port.");
+        }
         for (k, i) in (start..end).enumerate() {
             let l = &s.log[i];
             let row = row_rect(1 + k as i32);
@@ -1367,6 +1439,7 @@ impl Interceptor {
     }
 
     pub(super) fn draw_i2c(&mut self, c: &mut Canvas, ctx: &Ctx, p: &Pal) {
+        self.drew_busy |= matches!(self.ports.i2c.state, I2cState::Idle | I2cState::Scanning) && !(self.ports.i2c.buses.is_empty() && !self.mock);
         let i2c = &self.ports.i2c;
         if i2c.buses.is_empty() && !self.mock {
             let lines = vec!["No /dev/i2c-* bus found.".to_string(), "Missing: dtparam=i2c_arm=on".into(), "in /boot/firmware/config.txt, then reboot.".into(), "Needs read / write access (group i2c).".into()];
@@ -1374,11 +1447,14 @@ impl Interceptor {
         }
         let bus = i2c.buses.get(i2c.bus).cloned().unwrap_or_default();
         let right = match &i2c.state {
-            I2cState::Idle | I2cState::Scanning => i18n::tr_s("Scanning..."),
+            I2cState::Idle | I2cState::Scanning => String::new(),
             I2cState::Done => format!("{} found", i2c.found.len()),
             I2cState::Err(_) => i18n::tr_s("Scan failed"),
         };
         band_at(c, ctx, p, row_rect(0), &bus, &right);
+        if matches!(i2c.state, I2cState::Idle | I2cState::Scanning) {
+            band_spinner(c, p, row_rect(0));
+        }
         if let I2cState::Err(e) = &i2c.state {
             let row = row_rect(1);
             zebra(c, p, row, 1);
@@ -1386,10 +1462,11 @@ impl Interceptor {
             self.draw_install_button(c, ctx, PAGE_I2C);
             return;
         }
+        if self.i2c_detail {
+            return self.draw_i2c_detail(c, ctx, p, &bus);
+        }
         if i2c.state == I2cState::Done && i2c.found.is_empty() {
-            let row = row_rect(1);
-            zebra(c, p, row, 1);
-            text_row(c, ctx, row.x() + 4, row.y(), list_w() - 8, "No device answered.", p.faint);
+            empty_note(c, ctx, p, 1, "No device answered.", if i2c.buses.len() > 1 { "Check the wiring, or press N for the next bus." } else { "Check the wiring, then press R to scan again." });
             return;
         }
         let vis = (body_rows() - 1) as usize;
@@ -1401,14 +1478,51 @@ impl Interceptor {
             let row = row_rect(1 + k as i32);
             let (fg, sub) = row_style(c, ctx, p, row, i, i == self.cur[PAGE_I2C]);
             text_data(c, ctx, row.x() + 4, row.y(), 36, &format!("0x{addr:02X}"), fg);
-            let hint = i2c_hint(addr);
-            text_data(c, ctx, row.x() + 48, row.y(), list_w() - 130, if hint.is_empty() { "?" } else { hint }, if hint.is_empty() { sub } else { fg });
+            let hint = self.ports.i2c.kernel.get(&addr).cloned().or_else(|| i2cdb::summary(addr));
+            // The driver note on the right, the name in what is left (measured: Japanese is wider).
+            let rw = if used { ctx.fs.measure_text(&i18n::tr_s("kernel driver")) + 8 } else { 0 };
+            text_data(c, ctx, row.x() + 48, row.y(), list_w() - 48 - 8 - rw, hint.as_deref().unwrap_or("?"), if hint.is_none() { sub } else { fg });
             if used {
                 right_text(c, ctx, row.right() - 4, row.y(), "kernel driver", sub);
             }
         }
         vsep_rows(c, p, LIST_X + 44, 1, n);
         scrollbar(c, ctx, total, vis, self.scroll[PAGE_I2C]);
+    }
+
+    /// Every candidate of the chosen address: what it is (left), M5 Unit or chip and what it reads.
+    fn draw_i2c_detail(&mut self, c: &mut Canvas, ctx: &Ctx, p: &Pal, bus: &str) {
+        let Some(&(addr, used)) = self.ports.i2c.found.get(self.cur[PAGE_I2C]) else { return };
+        let all = i2cdb::candidates(addr);
+        let right = if used { i18n::tr_s("kernel driver") } else { i18n::tr_s(&format!("{} candidates", all.len())) };
+        band_at(c, ctx, p, row_rect(0), &format!("0x{addr:02X}  {bus}"), &right);
+        // What the kernel says it is comes first: that one is not a guess.
+        let mut first = 1;
+        if let Some(k) = self.ports.i2c.kernel.get(&addr) {
+            let row = row_rect(1);
+            let (fg, sub) = row_style(c, ctx, p, row, 0, false);
+            let note = i18n::tr_s("the kernel says");
+            let nw = ctx.fs.measure_text(&note);
+            ctx.fs.draw_text(c, row.right() - 4 - nw, row.y() + 1, &note, sub);
+            text_data(c, ctx, row.x() + 4, row.y(), list_w() - 16 - nw, k, fg);
+            first = 2;
+        }
+        if all.is_empty() {
+            if first == 1 {
+                empty_note(c, ctx, p, 1, "Not in the table.", "Add it to assets/data/i2c.tsv.");
+            }
+            return;
+        }
+        for (i, e) in all.iter().enumerate().take((body_rows() - first) as usize) {
+            let i = i + first as usize - 1;
+            let row = row_rect(1 + i as i32);
+            let (fg, sub) = row_style(c, ctx, p, row, i, false);
+            let kind = if e.unit { i18n::tr_s("M5 Unit") } else { i18n::tr_s("chip") };
+            let note = if e.reads.is_empty() { kind } else { format!("{}  {kind}", e.reads) };
+            let nw = ctx.fs.measure_text(&note);
+            ctx.fs.draw_text(c, row.right() - 4 - nw, row.y() + 1, &note, sub);
+            text_data(c, ctx, row.x() + 4, row.y(), list_w() - 16 - nw, &e.name, fg);
+        }
     }
 
     pub(super) fn draw_gpio(&mut self, c: &mut Canvas, ctx: &Ctx, p: &Pal) {
@@ -1454,9 +1568,7 @@ impl Interceptor {
         };
         header_band(c, ctx, p, 0, "1-Wire", &format!("{} devices", devs.len()));
         if devs.is_empty() {
-            let row = row_rect(1);
-            zebra(c, p, row, 1);
-            text_row(c, ctx, row.x() + 4, row.y(), list_w() - 8, "No device on the bus.", p.faint);
+            empty_note(c, ctx, p, 1, "No device on the bus.", "Check the wiring, then press R to read again.");
             return;
         }
         let vis = (body_rows() - 1) as usize;
@@ -1561,8 +1673,6 @@ mod tests {
 70: -- -- -- -- -- -- 76 --
 ";
         assert_eq!(parse_i2cdetect(t), vec![(0x10, true), (0x3C, false), (0x55, true), (0x76, false)]);
-        assert_eq!(i2c_hint(0x3C), "SSD1306 / SH1106 OLED");
-        assert_eq!(i2c_hint(0x02), "");
     }
 
     #[test]
@@ -1615,4 +1725,35 @@ gpiochip1 - 1 lines:
         assert_eq!(v, vec![W1Dev { id: "10-bbb".into(), temp_mc: Some(-1250) }, W1Dev { id: "28-aaa".into(), temp_mc: Some(21500) }]);
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn the_kernel_names_its_i2c_devices_and_the_busy_bus_opens_first() {
+        let root = std::env::temp_dir().join(format!("harbour-i2c-sysfs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dev = |name: &str, files: &[(&str, &str)]| {
+            let d = root.join(name);
+            std::fs::create_dir_all(d.join("of_node")).unwrap();
+            for (f, v) in files {
+                std::fs::write(d.join(f), v).unwrap();
+            }
+        };
+        dev("1-0010", &[("name", "es8390\n"), ("of_node/compatible", "everest,es8390\0")]);
+        dev("1-0055", &[("name", "bq27220\n")]);
+        dev("i2c-1", &[("name", "bcm2835 I2C adapter\n")]);
+        let m = i2c_kernel_names(&root, "1");
+        assert_eq!(m.get(&0x10).map(String::as_str), Some("es8390 (everest)"));
+        assert_eq!(m.get(&0x55).map(String::as_str), Some("bq27220"));
+        assert_eq!(m.len(), 2);
+        assert!(i2c_kernel_names(&root, "0").is_empty());
+        assert_eq!(busy_bus(&["i2c-0".into(), "i2c-1".into(), "i2c-2".into()], &root), 1);
+        assert_eq!(busy_bus(&["i2c-0".into()], &root), 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn wifi_scans_once_then_reads_the_list() {
+        assert_eq!(wifi_rescan_arg(true), "yes");
+        assert_eq!(wifi_rescan_arg(false), "no");
+    }
+
 }

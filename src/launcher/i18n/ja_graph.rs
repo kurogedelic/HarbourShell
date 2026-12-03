@@ -81,6 +81,7 @@ pub const JA: &[(&str, &str)] = &[
     ("Show / hide the grid", "方眼の表示 / 非表示"),
     ("New random seed", "乱数のシードを変える"),
     ("Zoom in / out / reset the view", "拡大 / 縮小 / 表示を戻す"),
+    ("Zoom out / in / reset the view", "縮小 / 拡大 / 表示を戻す"),
     ("Drag / Wheel", "ドラッグ / ホイール"),
     ("Move / zoom the plane", "平面を動かす / 拡大縮小"),
     ("Save / export PNG", "保存 / PNG書き出し"),

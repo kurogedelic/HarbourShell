@@ -1,0 +1,14 @@
+# Scenarios for tools/device_shots.sh: name<TAB>keys. Each starts on the home screen; the
+# shot is taken at the end (name = the file). Keep them short: they run on the device one by one.
+home	wait:500
+settings	goto:Settings,Return,wait:1200
+files	goto:Files,Return,wait:1200
+interceptor-wifi	goto:Interceptor,Return,wait:1000,2,wait:6000
+interceptor-lan	goto:Interceptor,Return,wait:1000,Return,wait:600,Right,wait:2000
+interceptor-ble	goto:Interceptor,Return,wait:1000,2,wait:600,3,wait:8000
+devices-i2c	goto:Devices,Return,wait:1000,2,wait:1000,2,wait:4000
+devices-usb	goto:Devices,Return,wait:1000,1,wait:800,2,wait:1500
+midi	goto:MIDI,Return,wait:1000,1,wait:1500
+monitor	goto:Monitor,Return,wait:2000
+music	goto:Music,Return,wait:2000
+key-hints	goto:Files,Return,wait:5000

@@ -133,6 +133,9 @@ pub struct Radio {
     last_audio: Option<(String, bool)>,
     /// When the deck's reels / the Loading lamp last moved.
     last_anim: std::time::Instant,
+    /// A busy indicator was drawn last frame (so `tick` keeps it turning), and its step.
+    drew_busy: std::cell::Cell<bool>,
+    busy_step: u32,
     mock: bool,
 }
 
@@ -151,7 +154,7 @@ impl Radio {
             chosen_show: None, library: read_library(), cursor: 0, scroll: 0,
             station_search: None, podcast_query: "music".into(), saved_shows: false,
             editing: false, search: LineEdit::default(), loading: false,
-            error: None, tx, rx, serial: 0, last_audio: None, last_anim: std::time::Instant::now(),
+            error: None, tx, rx, serial: 0, last_audio: None, last_anim: std::time::Instant::now(), drew_busy: std::cell::Cell::new(false), busy_step: 0,
             mock: std::env::var("HARBOUR_MOCK").is_ok_and(|x| x == "1" || x == "true"),
         }
     }
@@ -547,7 +550,8 @@ fn draw_dial(app: &Radio, c: &mut Canvas, assets: &mut AssetStore, ctx: &Ctx) {
     ui::fill_rect(c, Rect::new(nx - 2, my + 24, 6, 3), land);
 
     // The station number in 7-segment digits, then name and tags on plates.
-    let name = station.map(|s| s.name.clone()).unwrap_or_else(|| if app.loading { tr("Scanning...").into() } else { tr("No station").into() });
+    let busy = station.is_none() && app.loading;
+    let name = station.map(|s| s.name.clone()).unwrap_or_else(|| if busy { String::new() } else { tr("No station").into() });
     let detail = station.map(|s| {
         let tag = s.tags.split(',').next().unwrap_or("").trim();
         let mut d = if tag.is_empty() { tr(BANDS[app.band].0).to_string() } else { tag.to_string() };
@@ -555,7 +559,8 @@ fn draw_dial(app: &Radio, c: &mut Canvas, assets: &mut AssetStore, ctx: &Ctx) {
         if s.bitrate > 0 { d.push_str(&format!(" {}k", s.bitrate)); }
         d
     }).unwrap_or_else(|| app.list_name());
-    draw_readout(c, assets, ctx, app.cursor + 1, app.stations.len(), &name, &detail);
+    app.drew_busy.set(app.drew_busy.get() || busy);
+    draw_readout(c, assets, ctx, app.cursor + 1, app.stations.len(), &name, &detail, busy);
 }
 
 fn fit_display(fs: &FontSystem, text: &str, max: i32) -> String {
@@ -603,7 +608,7 @@ fn heart(c: &mut Canvas, x: i32, y: i32, ink: Color) {
 
 /// The readout under the dial and the deck: a number in 7-segment digits (of `total`) on an
 /// outlined plate, the name on an ink plate and the detail on an outlined plate beside it.
-fn draw_readout(c: &mut Canvas, assets: &mut AssetStore, ctx: &Ctx, n: usize, total: usize, name: &str, detail: &str) {
+fn draw_readout(c: &mut Canvas, assets: &mut AssetStore, ctx: &Ctx, n: usize, total: usize, name: &str, detail: &str, busy: bool) {
     use crate::launcher::sevenseg as seg;
     let (tm, fs) = (ctx.tm, ctx.fs);
     let sea = tm.get_color("icon_white"); // the theme's own "white" (a dark tone on Invert, which keeps the text readable)
@@ -626,10 +631,15 @@ fn draw_readout(c: &mut Canvas, assets: &mut AssetStore, ctx: &Ctx, n: usize, to
     }
     let tx = plate.right() + 8;
     let top = top + (plate.height() as i32 - 29) / 2;
-    let name = fit_display(fs, name, 300 - tx);
-    let nw = fs.measure_display_text(&name);
-    ui::fill_rect(c, Rect::new(tx - 3, top, (nw + 6) as u32, 14), ink);
-    fs.draw_display_text(c, tx, top, &name, sea);
+    if busy {
+        // The small round indicator where the name goes, on the band itself (no plate).
+        widgets::draw_spinner(c, tx + 5, top + 7, 12, widgets::busy_phase(), ink, muted);
+    } else {
+        let name = fit_display(fs, name, 300 - tx);
+        let nw = fs.measure_display_text(&name);
+        ui::fill_rect(c, Rect::new(tx - 3, top, (nw + 6) as u32, 14), ink);
+        fs.draw_display_text(c, tx, top, &name, sea);
+    }
     let detail = fit(fs, detail, 300 - tx);
     let lw = fs.measure_text(&detail);
     // Outlined plates are 15 px: a free pixel row above and below the text, Japanese included.
@@ -745,9 +755,12 @@ fn draw_rows(app: &Radio, c: &mut Canvas, ctx: &Ctx) {
             let name = fit(fs, &r.name, right - (row.x() + 18));
             widgets::draw_row_text(c, fs, tm, row, row.x() + 18, &name, active, ink);
         } else if idx == 0 {
-            let msg = if app.loading {
-                if app.screen == Screen::Stations { tr("Scanning...") } else { tr("Loading...") }
-            } else if app.error.is_some() {
+            if app.loading {
+                widgets::draw_spinner(c, row.x() + 24, row.y() + ROW_H / 2, 12, widgets::busy_phase(), fg, faint);
+                app.drew_busy.set(true);
+                continue;
+            }
+            let msg = if app.error.is_some() {
                 tr("Network error")
             } else {
                 match app.screen {
@@ -856,11 +869,13 @@ fn draw_deck(app: &Radio, c: &mut Canvas, assets: &mut AssetStore, ctx: &Ctx) {
         }
     }
 
+    let busy = episode.is_none() && app.loading;
     let name = episode.map(|e| e.title.clone())
-        .unwrap_or_else(|| if app.loading { tr("Loading...").into() } else { tr("No episodes").into() });
+        .unwrap_or_else(|| if busy { String::new() } else { tr("No episodes").into() });
     let detail = app.chosen_show.as_ref().map(|s| if s.author.is_empty() { s.title.clone() } else { format!("{}  {}", s.title, s.author) })
         .unwrap_or_default();
-    draw_readout(c, assets, ctx, app.cursor + 1, app.episodes.len(), &name, &detail);
+    app.drew_busy.set(app.drew_busy.get() || busy);
+    draw_readout(c, assets, ctx, app.cursor + 1, app.episodes.len(), &name, &detail, busy);
 }
 
 /// The search field over the top of the screen: "Search:" on an ink plate, the text, a caret.
@@ -1092,6 +1107,9 @@ impl LauncherApp for Radio {
 
     fn tick(&mut self, _ctx: &Ctx) -> bool {
         let mut changed = false;
+        if self.drew_busy.get() {
+            changed |= widgets::busy_tick(&mut self.busy_step);
+        }
         while let Ok(reply) = self.rx.try_recv() {
             changed |= self.handle_reply(reply);
         }
@@ -1112,6 +1130,7 @@ impl LauncherApp for Radio {
 
     fn draw(&mut self, c: &mut Canvas, assets: &mut AssetStore, ctx: &Ctx) {
         let blink = crate::rt::subsec_millis() < 500;
+        self.drew_busy.set(false);
         if !matches!(self.screen, Screen::Dial | Screen::Episodes) {
             ui::fill_rect(c, chrome::app_rect(), ctx.tm.get_color("background"));
         }

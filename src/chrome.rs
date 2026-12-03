@@ -157,6 +157,24 @@ pub fn fit_text(fs: &FontSystem, text: &str, max_w: i32) -> String {
     }
 }
 
+/// Like [`fit_text`], but keeps the end ("...ents/work/notes"): for a path, whose last folder
+/// matters most.
+pub fn fit_text_end(fs: &FontSystem, text: &str, max_w: i32) -> String {
+    if fs.measure_text(text) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut start = 0;
+    while start < chars.len() {
+        let candidate = format!("...{}", chars[start..].iter().collect::<String>());
+        if fs.measure_text(&candidate) <= max_w {
+            return candidate;
+        }
+        start += 1;
+    }
+    "...".to_string()
+}
+
 pub fn fit_display_text(fs: &FontSystem, text: &str, max_w: i32) -> String {
     if fs.measure_display_text(text) <= max_w {
         return text.to_string();

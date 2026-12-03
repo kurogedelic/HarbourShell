@@ -340,7 +340,7 @@ fn table() -> &'static HashMap<&'static str, &'static str> {
 /// Whether `english` has a Japanese entry (tests: Help rows must be translated).
 #[cfg(test)]
 pub fn has_ja(english: &str) -> bool {
-    table().contains_key(english)
+    table().contains_key(english) || key_suffix(english).is_some_and(|(base, _)| table().contains_key(base))
 }
 
 /// `english` in language `lang`; the English text itself when there is no entry.
@@ -386,12 +386,27 @@ pub fn tr(english: &'static str) -> &'static str {
 
 /// Like [`tr`] for text that is not a `'static` literal (row labels, values): returns an owned
 /// string, the input unchanged when it has no entry.
+/// "Text (Key)" → ("Text", "Key") when the part in brackets is a key name: one or a few
+/// characters, or a named key ("Return", "Space", "Esc"...).
+fn key_suffix(english: &str) -> Option<(&str, &str)> {
+    let rest = english.strip_suffix(')')?;
+    let open = rest.rfind(" (")?;
+    let (base, key) = (&rest[..open], &rest[open + 2..]);
+    let named = ["Return", "Space", "Esc", "Tab", "Backspace", "Delete"].contains(&key);
+    (named || (!key.is_empty() && key.chars().count() <= 2 && key.chars().all(|c| c.is_ascii_graphic()))).then_some((base, key))
+}
+
 pub fn tr_s(english: &str) -> String {
     match get() {
         Lang::En => english.to_string(),
         Lang::Ja => match table().get(english) {
             Some(s) => s.to_string(),
             None if pattern(english).is_some() => pattern(english).unwrap_or_default(),
+            // A menu item with its key: "I2C: next bus (N)" is the item's text plus "(N)".
+            None if key_suffix(english).is_some_and(|(base, _)| table().contains_key(base)) => {
+                let (base, key) = key_suffix(english).unwrap_or_default();
+                format!("{} ({key})", table().get(base).copied().unwrap_or(base))
+            }
             // "76% Discharging": battery text is a number plus a status word.
             None => english.replace(" sec", "秒").replace(" min", "分").replace(" available", "件あり").replace("Discharging", "放電中").replace("Charging", "充電中").replace("Full", "満充電"),
         },

@@ -33,6 +33,9 @@ pub const JA: &[(&str, &str)] = &[
     ("come in a later version.", "今後の版で入ります。"),
     ("Messages, cards and new headlines", "連絡、カード、ニュースの新着は"),
     ("will collect here in a later version.", "今後の版でここに集まります。"),
+    ("Return: start typing", "Return: 入力を始める"),
+    ("Start typing", "入力を始める"),
+    ("Stop typing", "入力をやめる"),
 ];
 
 pub const JA_PAT: &[(&str, &str)] = &[

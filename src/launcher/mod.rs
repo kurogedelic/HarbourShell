@@ -18,6 +18,8 @@ pub mod i18n;
 pub mod icons;
 pub mod ime_glue;
 pub mod installer;
+pub mod keycap;
+pub mod keyhints;
 pub mod lineedit;
 pub mod lock;
 pub mod osk;

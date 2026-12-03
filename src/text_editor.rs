@@ -55,6 +55,8 @@ pub struct TextEditor {
     undo_stack: Vec<EditorSnapshot>,
     /// Top-left of the text as last drawn (for the mouse).
     text_origin: std::cell::Cell<(i32, i32)>,
+    /// How far the lines are moved left so the caret of a long line stays in view (px).
+    hscroll: std::cell::Cell<i32>,
 }
 
 impl TextEditor {
@@ -69,6 +71,7 @@ impl TextEditor {
             dirty: false,
             undo_stack: Vec::new(),
             text_origin: std::cell::Cell::new((PAD_X, PAD_Y)),
+            hscroll: std::cell::Cell::new(0),
         }
     }
 
@@ -90,6 +93,7 @@ impl TextEditor {
             dirty: false,
             undo_stack: Vec::new(),
             text_origin: std::cell::Cell::new((PAD_X, PAD_Y)),
+            hscroll: std::cell::Cell::new(0),
         }
     }
 
@@ -337,14 +341,26 @@ impl TextEditor {
         let amber = theme.get_color("foreground");
 
         // 1) テキスト領域。外枠はアプリウィンドウ側が描画する。
-        let tx0 = x + PAD_X;
+        // A long line moves left so the caret stays in view: a quarter of the width is kept
+        // ahead of it, and the lines move back once the caret returns towards the start.
+        let avail = (w as i32 - PAD_X * 2).max(CELL_W * 4);
+        let caret_px = font.measure_text(&self.lines[self.row].chars().take(self.col).collect::<String>());
+        let mut hs = self.hscroll.get();
+        if caret_px - hs > avail - CELL_W {
+            hs = caret_px - avail * 3 / 4;
+        }
+        if caret_px < hs {
+            hs = (caret_px - avail / 4).max(0);
+        }
+        self.hscroll.set(hs);
+        let tx0 = x + PAD_X - hs;
         let ty0 = y + PAD_Y;
         self.text_origin.set((tx0, ty0));
 
-        // 2) テキスト描画（スクロール考慮）
+        // 2) テキスト描画（スクロール考慮）: cut to the view, as the lines may start left of it.
         let visible = ((h as i32 - PAD_Y * 2) / CELL_H).max(1) as usize;
-        let max_col = ((w as i32 - PAD_X * 2) / CELL_W).max(1) as usize;
-
+        let old_clip = c.clip_rect();
+        c.set_clip_rect(Rect::new(x + PAD_X, y, (w as i32 - PAD_X * 2).max(1) as u32, h));
         for (i, line) in self
             .lines
             .iter()
@@ -353,24 +369,25 @@ impl TextEditor {
             .enumerate()
         {
             let ly = ty0 + i as i32 * CELL_H;
-            // 表示幅に収まる分だけ描画
-            let slice: String = line.chars().take(max_col).collect();
-            font.draw_text(c, tx0, ly, &slice, amber);
+            font.draw_text(c, tx0, ly, line, amber);
         }
 
         // 3) カーソル（Amber のブロック、fill はカーソルのみ許可）
         let cur_row = self.row;
-        let cur_col = self.col;
         if cur_row >= self.scroll && cur_row < self.scroll + visible {
             let cy = ty0 + (cur_row - self.scroll) as i32 * CELL_H;
-            // 行頭より前なら x=tx0、超過なら直前までの文字幅
-            let prefix: String = self.lines[cur_row].chars().take(cur_col).collect();
-            let cx = tx0 + font.measure_text(&prefix);
+            let cx = tx0 + caret_px;
             // 反転カーソル風: 黒背景に Amber 枠の空枠、または Amber 1px 縦線
             // → CRT 風に「縦線」を採用
             c.set_draw_color(amber);
             let _ = c.fill_rect(Rect::new(cx, cy, CELL_W as u32, CELL_H as u32 - 2));
         }
+        c.set_clip_rect(old_clip);
+    }
+
+    #[doc(hidden)]
+    pub fn hscroll_for_test(&self) -> i32 {
+        self.hscroll.get()
     }
 
     // ---- テスト用アクセサ ----------------------------------------------
@@ -436,6 +453,33 @@ fn is_ctrl(keymod: Mod) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_line_moves_left_so_the_caret_stays_in_view() {
+        let font = FontSystem::new();
+        let theme = crate::theme::ThemeManager::new(crate::theme::Theme::load_from_yaml("assets/themes/theme-paper.yaml").unwrap());
+        let mut c = Canvas::new(crate::gfx::Surface::new(320, 170));
+        let mut e = TextEditor::new();
+        for ch in "Harbour is a home screen for the Cardputer Zero, typed on a small keyboard.".chars() {
+            e.input_char(ch);
+        }
+        e.set_view(300, 140);
+        TextEditor::draw(&e, &mut c, &font, &theme, 10, 20, 300, 140);
+        let caret = font.measure_text(e.lines_for_test()[0].as_str());
+        let (tx0, _) = e.text_origin.get();
+        let cx = tx0 + caret;
+        assert!(e.hscroll_for_test() > 0, "the line moved left");
+        assert!(cx >= 10 + PAD_X && cx + CELL_W <= 10 + 300 - PAD_X, "caret at {cx} is in view");
+        // Home: back to the start.
+        e.input_key(Keycode::Home, Mod::NOMOD);
+        TextEditor::draw(&e, &mut c, &font, &theme, 10, 20, 300, 140);
+        assert_eq!(e.hscroll_for_test(), 0);
+        // A click lands where the moved text is.
+        e.input_key(Keycode::End, Mod::NOMOD);
+        TextEditor::draw(&e, &mut c, &font, &theme, 10, 20, 300, 140);
+        e.click(10 + 300 - PAD_X - 2, 22, &font);
+        assert!(e.col_for_test() > 40, "{}", e.col_for_test());
+    }
 
     #[test]
     fn undo_restores_previous_text() {

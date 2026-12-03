@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build harbour-shell_<version>_arm64.deb (run ./tools_build_arm64.sh first).
+# Build harbour-shell_<version>_arm64.deb (run packaging/build_arm64.sh first).
 # dpkg-deb runs in Docker; sources go in through stdin, the .deb comes out on stdout.
 set -eu
 # macOS tar would add AppleDouble "._*" entries for files with extended attributes.
@@ -17,9 +17,9 @@ fi
 RELEASE_HIDE=""
 case "$VERSION" in *+git*) ;; *) RELEASE_HIDE="${HARBOUR_RELEASE_HIDE-yacht}" ;; esac
 BIN=dist/arm64/harbour-shell
-[ -x "$BIN" ] || { echo "build the binary first: ./tools_build_arm64.sh" >&2; exit 1; }
+[ -x "$BIN" ] || { echo "build the binary first: packaging/build_arm64.sh" >&2; exit 1; }
 SPLASH=dist/bundle/boot/splash.bmp
-[ -f "$SPLASH" ] || { echo "make the bundle first (it draws the boot picture): ./tools_make_bundle.sh" >&2; exit 1; }
+[ -f "$SPLASH" ] || { echo "make the bundle first (it draws the boot picture): packaging/make_bundle.sh" >&2; exit 1; }
 OUT=dist/arm64/harbour-shell_${VERSION}_arm64.deb
 tar cf - --exclude=assets/icons-src --exclude=assets/statusbar-src --exclude=.DS_Store --exclude="._*" --exclude="assets/images/icons/Test*.png" "$BIN" dist/arm64/harbour_ime_dict "$SPLASH" assets apps packaging LICENSE NOTICE THIRD_PARTY.md THIRD_PARTY_LICENSES.md |
 docker run -i --rm rust:trixie sh -c '

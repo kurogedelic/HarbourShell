@@ -1,0 +1,44 @@
+{
+  "title": "Harbour",
+  "summary": "A small, whole computer: a desk, files, apps, and tools for what's around you",
+  "description": "Harbour opens its own home screen from the official launcher: Settings, Files, Terminal, Text Editor, Sheet, Paint, Music, Camera, a voice memo, and three toolboxes. Interceptor looks at the network and wireless side (Wi-Fi, LAN devices, Ping, Bluetooth, BLE, IR remotes named from Flipper-IRDB). Devices shows what is wired in (USB, Serial, I2C with M5 Unit names, GPIO, 1-Wire, Grove) and logs sensors to CSV. MIDI shows incoming messages. Every list finds a row with / and saves as CSV with S. \"Switch to the official launcher\" in its menu goes back.",
+  "locales": {
+    "ja": {
+      "title": "Harbour",
+      "summary": "小さくても一通りそろったコンピュータ。机、ファイル、アプリ、身の回りを見る道具"
+    },
+    "zh-CN": {
+      "title": "Harbour",
+      "summary": "小巧而完整的电脑：桌面、文件、应用，以及查看周边网络和设备的工具"
+    }
+  },
+  "categories": [
+    "System Tools",
+    "Hardware & IoT"
+  ],
+  "license": "MPL-2.0",
+  "share_code": "HRBR",
+  "source_repo": "https://github.com/kurogedelic/HarbourShell",
+  "permissions": {
+    "camera": true,
+    "microphone": true,
+    "imu": false,
+    "network": true,
+    "additional_hardware": true,
+    "background_service": false,
+    "external_display": false
+  },
+  "author": {
+    "display_name": "kurogedelic",
+    "github": "kurogedelic"
+  },
+  "screenshots": [
+    "screenshots/screenshot-1-home.png",
+    "screenshots/screenshot-2-lan.png",
+    "screenshots/screenshot-3-card.png",
+    "screenshots/screenshot-4-ir.png",
+    "screenshots/screenshot-5-i2c.png",
+    "screenshots/screenshot-6-sheet.png"
+  ],
+  "icon": "harbour_icon.png"
+}
