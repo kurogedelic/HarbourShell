@@ -26,6 +26,14 @@ THIRD_PARTY_LICENSES.md (Rust crates). In short:
   * Felucca-Engines (third_party/felucca-engines/): the synthesis engines Yacht plays, MIT
     (Copyright (c) 2026 Leo Kuroshita, Hügelton Instruments; text in third_party/felucca-engines/LICENSE).
   * Time zones: the IANA tz database through the chrono-tz crate.
+  * IR button names (assets/data/irdb.tsv): built by tools/build_irdb.py from Flipper-IRDB
+    (https://github.com/Lucaslhm/Flipper-IRDB), CC0-1.0 (public domain dedication); the
+    source commit is on the file's first line. assets/data/irdb-raw.tsv is built the same way
+    (tools/build_irdb.py --raw) from the same collection's raw captures.
+  * Air conditioner layouts (assets/data/ir-ac.tsv): written for Harbour, checked against
+    those captures and remotes recorded on the device.
+  * I2C address table (assets/data/i2c.tsv): written for Harbour from the parts' datasheets and
+    the M5Stack Unit pages (addresses only; no list copied).
   * Input method (src/ime/): original code, no third-party input-method code or tables. No dictionary is included
     in the repository or in any release. The optional Japanese input dictionary is third-party data that the USER
     chooses to download at install time (Mozc OSS dictionary, Google, BSD-3-Clause; the data carries the NAIST/IPAdic,
