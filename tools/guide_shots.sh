@@ -31,6 +31,9 @@ for L in 0 1; do
   shot $L lan 0 "goto:Interceptor,Return,wait:600,Return,wait:400,Right,wait:400,Return,wait:900,shot:notice,Return,wait:2500,shot:lan,wait:400,Down,wait:300,Down,wait:300,Return,wait:300,shot:card"
   shot $L ping 0 "goto:Interceptor,Return,wait:600,Return,wait:400,Right,Right,wait:500,Return,wait:300,shot:ping,T,wait:200,text:nas.local,wait:300,shot:typing"
   shot $L devices 0 "goto:Devices,Return,wait:600,Return,wait:1500,shot:devices"
+  shot $L audio 0 "goto:Devices,Return,wait:600,4,wait:800,Return,wait:400,shot:tone,Tab,Tab,wait:1200,shot:tuner"
+  shot $L midi 0 "goto:MIDI,Return,wait:600,2,wait:800,Return,wait:600,shot:play"
+  shot $L capture 0 "goto:Interceptor,Return,wait:600,4,wait:1500,Return,wait:400,shot:conns,Tab,wait:1200,shot:open"
   shot $L lock 0 "wait:600,shot:lock" lock
 done
 ls $OUT | wc -l

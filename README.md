@@ -11,6 +11,8 @@ of apps, drawn in 1-bit dots for its 320 × 170 screen and run from its keyboard
   in your hand. Point a remote at it and it names the button (`Mitsubishi AC  on  dry  24°C`); plug
   a Grove Unit in and it says which chip answered. Interceptor only listens and looks;
   it is a tool for your own network and your own devices.
+- **Sound and MIDI:** a tone generator, a level meter with spectrum, a tuner with a strobe band, and
+  a MIDI app that plays notes from the keyboard and sends and records SysEx.
 - **Learn it as you go:** stop for a moment and the keys you can press slide in at the bottom.
 
 **[Try it in your browser](https://kurogedelic.github.io/HarbourShell/)**: the desk with Paint, Calendar, Sheet, Text Editor, Files and more. Add [`?size=320x170`](https://kurogedelic.github.io/HarbourShell/?size=320x170) to see the Cardputer Zero's own screen. Apps that need the network, a terminal or a camera stay on the device.
@@ -37,7 +39,7 @@ removed; Settings > System > "Open Harbour at startup" chooses which one opens w
 ## More
 
 - [Wiki](https://github.com/kurogedelic/HarbourShell/wiki): keys, apps, settings, Japanese input, troubleshooting
-- [Guide with pictures](docs/GUIDE.md) ([日本語](docs/GUIDE.ja.md)): keys, Settings, Japanese input, Sheet, Interceptor, Devices
+- [Guide with pictures](docs/GUIDE.md) ([日本語](docs/GUIDE.ja.md)): keys, Settings, Japanese input, Sheet, Interceptor, Devices, MIDI
 - [Building from source](docs/HARBOUR-SHELL.md)
 - [Add your remote or your Unit](docs/CONTRIBUTING-DATA.md): the IR and I2C tables anyone can add to
 

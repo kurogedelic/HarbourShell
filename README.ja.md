@@ -6,6 +6,7 @@
 
 - **作る:** ペイント、テキストエディタ、表計算(Sheet)、カレンダー、電卓、グラフ、ボイスメモ、カメラ。日本語入力つき。
 - **身の回りを見る:** Wi-Fi、LAN の機器、Bluetooth、手元のハードウェア。リモコンを向けるとボタンの中身を読み(`Mitsubishi AC  入  除湿  24°C`)、Grove に Unit を挿すと、どのチップが応えたかを出します。Interceptor は聞いて見るだけの道具で、自分のネットワークと自分の機器のためのものです。
+- **音と MIDI:** 発振器、スペクトルつきのレベルメーター、ストロボの帯で合わせるチューナー。MIDI アプリは、キーボードで音を送り、SysEx を送ったり記録したりします。
 - **使いながら覚える:** 手を止めると、押せるキーが下からスッと出ます。
 
 **[ブラウザで試す](https://kurogedelic.github.io/HarbourShell/)**: ペイント、カレンダー、表計算、テキストエディタ、ファイルなどがそろった机です。[`?size=320x170`](https://kurogedelic.github.io/HarbourShell/?size=320x170) を付けると、Cardputer Zero と同じ大きさの画面になります。ネットワーク、端末、カメラを使うアプリは実機だけです。
@@ -27,7 +28,7 @@ curl -fsSL https://raw.githubusercontent.com/kurogedelic/HarbourShell/main/insta
 
 ## もっと
 
-- [写真つきの案内](docs/GUIDE.ja.md): キー、設定、日本語入力、表計算、Interceptor、機器
+- [写真つきの案内](docs/GUIDE.ja.md): キー、設定、日本語入力、表計算、Interceptor、機器、MIDI
 - [Wiki](https://github.com/kurogedelic/HarbourShell/wiki)(英語)
 - [ソースから作る](docs/HARBOUR-SHELL.md)(英語)
 - [リモコンや Unit を足す](docs/CONTRIBUTING-DATA.ja.md): 誰でも足せる IR と I2C の表
