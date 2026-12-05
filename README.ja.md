@@ -11,7 +11,9 @@
 
 **[ブラウザで試す](https://kurogedelic.github.io/HarbourShell/)**: ペイント、カレンダー、表計算、テキストエディタ、ファイルなどがそろった机です。[`?size=320x170`](https://kurogedelic.github.io/HarbourShell/?size=320x170) を付けると、Cardputer Zero と同じ大きさの画面になります。ネットワーク、端末、カメラを使うアプリは実機だけです。
 
-<p><img src="docs/screenshots/tour.gif" width="640" alt="デバイス > オーディオを開き、タブを選んで中に入り、K で音程を変える"></p>
+<p><img src="docs/screenshots/gif/tuner.gif" width="640" alt="チューナー: 音名と、合うところへすべり込む針、ストロボの帯"></p>
+
+<p><img src="docs/screenshots/gif/midi.gif" width="320" alt="MIDI の演奏: 文字のキーで短い曲"> <img src="docs/screenshots/gif/capture.gif" width="320" alt="キャプチャ: この端末の通信と、開いているポート"></p>
 
 <p><img src="docs/screenshots/home.png" width="320" alt="ホーム"> <img src="docs/screenshots/audio.png" width="320" alt="デバイス: オーディオ"></p>
 <p><img src="docs/screenshots/interceptor.png" width="320" alt="Interceptor"> <img src="docs/screenshots/settings.png" width="320" alt="設定"></p>

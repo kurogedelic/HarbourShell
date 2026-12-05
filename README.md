@@ -17,7 +17,9 @@ of apps, drawn in 1-bit dots for its 320 × 170 screen and run from its keyboard
 
 **[Try it in your browser](https://kurogedelic.github.io/HarbourShell/)**: the desk with Paint, Calendar, Sheet, Text Editor, Files and more. Add [`?size=320x170`](https://kurogedelic.github.io/HarbourShell/?size=320x170) to see the Cardputer Zero's own screen. Apps that need the network, a terminal or a camera stay on the device.
 
-<p><img src="docs/screenshots/tour.gif" width="640" alt="Opening Devices > Audio: choosing a tab, going in, changing the pitch with K"></p>
+<p><img src="docs/screenshots/gif/tuner.gif" width="640" alt="Tuner: the note, a needle that slides into tune, and the strobe band"></p>
+
+<p><img src="docs/screenshots/gif/midi.gif" width="320" alt="MIDI Play: a short tune on the letter keys"> <img src="docs/screenshots/gif/capture.gif" width="320" alt="Capture: this device's connections and open ports"></p>
 
 <p><img src="docs/screenshots/home.png" width="320" alt="Home"> <img src="docs/screenshots/settings.png" width="320" alt="Settings"></p>
 <p><img src="docs/screenshots/radio.png" width="320" alt="Radio"> <img src="docs/screenshots/infoscope.png" width="320" alt="Infoscope"></p>

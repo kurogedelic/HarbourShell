@@ -559,11 +559,13 @@ pub(super) struct InputView {
     pub view: usize,
     last_pitch: Instant,
     mock_t: f32,
+    /// The mock voice's phase, carried so its pitch can glide.
+    mock_ph: f32,
 }
 
 impl InputView {
     pub fn new() -> Self {
-        InputView { buf: VecDeque::with_capacity(IN_KEEP), peak: 0.0, max: 0.0, rms: 0.0, pitch: None, bands: Vec::new(), tops: Vec::new(), device: None, err: None, listening: false, view: 0, last_pitch: Instant::now(), mock_t: 0.0 }
+        InputView { buf: VecDeque::with_capacity(IN_KEEP), peak: 0.0, max: 0.0, rms: 0.0, pitch: None, bands: Vec::new(), tops: Vec::new(), device: None, err: None, listening: false, view: 0, last_pitch: Instant::now(), mock_t: 0.0, mock_ph: 0.0 }
     }
 
     pub fn device_name(&self) -> String {
@@ -623,10 +625,15 @@ impl InputView {
         osc.seed = 0x9e37_79b9 ^ (self.mock_t * 1000.0) as u32;
         for i in 0..n {
             let t = self.mock_t + i as f32 / RATE as f32;
-            let step = [0.0, 2.0, 4.0, 5.0, 7.0, 9.0, 11.0, 12.0][((t / 0.8) as usize) % 8];
-            let f = note_freq(57.0 + step);
+            let step = [0.0, 2.0, 4.0, 5.0, 7.0, 9.0, 11.0, 12.0][((t / 1.2) as usize) % 8];
+            // Like a singer: each note starts a little flat and slides in, then wavers a touch,
+            // so the tuner has something to show.
+            let into = t % 1.2;
+            let cents = -35.0 * (-into * 3.5).exp() + 4.0 * (t * 5.5).sin();
+            let f = note_freq(57.0 + step + cents / 100.0);
             let env = 0.5 + 0.5 * (t * 1.3).sin();
-            let ph = std::f32::consts::TAU * f * t;
+            self.mock_ph = (self.mock_ph + std::f32::consts::TAU * f / RATE as f32) % std::f32::consts::TAU;
+            let ph = self.mock_ph;
             let voice = (ph.sin() + 0.5 * (2.0 * ph).sin() + 0.25 * (3.0 * ph).sin() + 0.12 * (5.0 * ph).sin()) * 0.22 * env;
             out.push(voice + osc.next(RATE as f32) * 0.01);
         }

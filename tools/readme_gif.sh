@@ -1,5 +1,6 @@
 #!/bin/zsh
-# readme_gif.sh: the moving picture at the top of README.md / README.ja.md (run from the repo root).
+# readme_gif.sh: a walk through Devices > Audio (tour.gif), for posts (run from the repo root). The README
+# shows the pictures from feature_gifs.sh.
 #   tools/readme_gif.sh [binary]    headless, mock backend; records a short walk through Devices and
 #                                   writes docs/screenshots/tour.gif at 2x (needs ffmpeg)
 BIN=${1:-target/release/harbour-shell}
