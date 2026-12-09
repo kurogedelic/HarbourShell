@@ -128,10 +128,30 @@ pub fn meminfo(text: &str) -> (u64, u64) {
 
 /// `/etc/os-release` → PRETTY_NAME.
 pub fn os_pretty_name(text: &str) -> String {
+    os_release_value(text, "PRETTY_NAME")
+}
+
+/// Read a field from os-release without matching a longer key prefix.
+pub fn os_release_value(text: &str, key: &str) -> String {
     text.lines()
-        .find_map(|l| l.strip_prefix("PRETTY_NAME="))
-        .map(|v| v.trim().trim_matches('"').to_string())
+        .filter_map(|line| line.split_once('='))
+        .find(|(name, _)| *name == key)
+        .map(|(_, value)| value.trim().trim_matches('"').to_string())
         .unwrap_or_default()
+}
+
+/// Describe the mounted root, identifying an SD card only when sysfs confirms it.
+pub fn boot_source(mounts: &str, mmc0_type: Option<&str>) -> String {
+    let source = mounts.lines().filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        let source = fields.next()?;
+        (fields.next()? == "/").then_some(source)
+    }).next().unwrap_or("");
+    if source.starts_with("/dev/mmcblk0p") && mmc0_type.is_some_and(|t| t.trim() == "SD") {
+        format!("SD {source}")
+    } else {
+        source.to_string()
+    }
 }
 
 /// `/proc/cpuinfo` → "4 x ARMv8 Processor rev 4 (v8l)" (core count and model name).
@@ -297,6 +317,10 @@ mod tests {
     fn os_release_and_cpuinfo_summaries() {
         assert_eq!(os_pretty_name("NAME=\"Debian\"\nPRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\n"), "Debian GNU/Linux 13 (trixie)");
         assert_eq!(os_pretty_name("x=1"), "");
+        assert_eq!(os_release_value("BUILD_ID_EXTRA=wrong\nBUILD_ID=\"20261210-1\"\n", "BUILD_ID"), "20261210-1");
+        assert_eq!(boot_source("/dev/mmcblk0p2 / ext4 rw 0 0\n", Some("SD\n")), "SD /dev/mmcblk0p2");
+        assert_eq!(boot_source("/dev/mmcblk0p2 / ext4 rw 0 0\n", Some("MMC\n")), "/dev/mmcblk0p2");
+        assert_eq!(boot_source("/dev/sda2 / ext4 rw 0 0\n", None), "/dev/sda2");
         let cpu = "processor\t: 0\nmodel name\t: ARMv8 Processor rev 4 (v8l)\nprocessor\t: 1\nmodel name\t: ARMv8 Processor rev 4 (v8l)\n";
         assert_eq!(cpu_summary(cpu), "2 x ARMv8 Processor rev 4 (v8l)");
         assert_eq!(cpu_summary(""), "");

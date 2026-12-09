@@ -908,6 +908,8 @@ impl Settings {
                     row("Device", Val::None),
                     row("Harbour", Val::Text(env!("CARGO_PKG_VERSION").to_string())),
                     row("OS", dash(s.os)),
+                    row("Build", dash(s.build)),
+                    row("Boot from", dash(s.boot_source)),
                     row("Model", dash(s.model)),
                     row("CPU", dash(s.cpu)),
                     row("Host", dash(s.hostname)),
