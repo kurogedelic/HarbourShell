@@ -426,6 +426,8 @@ impl Backend for LinuxBackend {
         SysInfo {
             hostname: self.read("etc/hostname").map(|s| s.trim().to_string()).unwrap_or_default(),
             os: self.read("etc/os-release").map(|s| parse::os_pretty_name(&s)).unwrap_or_default(),
+            build: self.read("etc/os-release").map(|s| parse::os_release_value(&s, "BUILD_ID")).unwrap_or_default(),
+            boot_source: self.read("proc/mounts").map(|s| parse::boot_source(&s, self.read("sys/block/mmcblk0/device/type").as_deref())).unwrap_or_default(),
             model: self
                 .read("proc/device-tree/model")
                 .map(|s| s.trim_end_matches('\0').trim().to_string())

@@ -219,6 +219,8 @@ impl Backend for MockBackend {
         SysInfo {
             hostname: "CardputerZero".into(),
             os: "Debian GNU/Linux 13 (trixie)".into(),
+            build: "example-build".into(),
+            boot_source: "SD /dev/mmcblk0p2".into(),
             model: "Raspberry Pi Compute Module 0".into(),
             cpu: "4 x ARMv8 Processor rev 4".into(),
             disk_total_mb: 14_800,

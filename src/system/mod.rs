@@ -67,6 +67,10 @@ pub struct SysInfo {
     pub hostname: String,
     /// Distribution name (`PRETTY_NAME`).
     pub os: String,
+    /// Image build identifier from os-release, if supplied by the distribution.
+    pub build: String,
+    /// Root filesystem device, with SD media identified when possible.
+    pub boot_source: String,
     pub kernel: String,
     /// Board model (device tree) and CPU summary.
     pub model: String,
