@@ -56,7 +56,10 @@ impl Scope {
     fn pace(&self) -> bool {
         let el = self.last.get().elapsed();
         if el < PROBE_GAP {
-            sleep_unless(&self.stop, ((PROBE_GAP - el).as_millis() as u64).max(1));
+            // Round the remaining gap up so truncated millis cannot drift under 50/s.
+            let rem = PROBE_GAP - el;
+            let ms = ((rem.as_micros() as u64) + 999) / 1000;
+            sleep_unless(&self.stop, ms.max(1));
         }
         self.last.set(Instant::now());
         !self.stopped()
