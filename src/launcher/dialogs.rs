@@ -644,9 +644,11 @@ impl ConfirmAlert {
     }
 
     pub fn key(&mut self, key: Keycode) -> Option<ConfirmChoice> {
+        let key = crate::platform::keys::arrow_alias(key);
         match key {
-            Keycode::Left | Keycode::Z => self.sel = 0,
-            Keycode::Right | Keycode::C => self.sel = 1,
+            Keycode::Left | Keycode::Up => self.sel = 0,
+            Keycode::Right | Keycode::Down => self.sel = 1,
+            Keycode::Tab => self.sel = 1 - self.sel,
             Keycode::Return | Keycode::KpEnter => return Some(if self.sel == 1 { ConfirmChoice::Ok } else { ConfirmChoice::Cancel }),
             Keycode::Escape => return Some(ConfirmChoice::Cancel),
             _ => {}
@@ -692,9 +694,14 @@ impl ConfirmAlert {
             }
         }
         let [cancel, ok] = self.button_rects();
+        // Action button keeps the default ring; the focused one gets hover + a dotted focus mark.
         for (i, (b, label)) in [(cancel, "Cancel"), (ok, self.ok_label.as_str())].into_iter().enumerate() {
-            let st = BtnState { default: i == self.sel, pressed: false, hover: false, disabled: false };
+            let st = BtnState { default: i == 1, hover: i == self.sel && i != 1, pressed: false, disabled: false };
             draw_button(c, fs, tm, b, label, st);
+            if i == self.sel {
+                dither::fill(c, Rect::new(b.x() + 2, b.y() + 2, b.width() - 4, 1), ink, Pattern::Half);
+                dither::fill(c, Rect::new(b.x() + 2, b.y() + b.height() as i32 - 3, b.width() - 4, 1), ink, Pattern::Half);
+            }
         }
     }
 }
@@ -1123,6 +1130,20 @@ mod tests {
         let b = a.button_rects();
         assert_eq!(a.click(b[1].x() + 3, b[1].y() + 3), Some(ConfirmChoice::Ok));
         assert_eq!(a.click(b[0].x() + 3, b[0].y() + 3), Some(ConfirmChoice::Cancel));
+    }
+
+    #[test]
+    fn confirm_arrows_and_letter_aliases_move_focus() {
+        let mut a = ConfirmAlert::new(vec!["Install?".into()], "Install", true);
+        assert_eq!(a.sel, 1);
+        assert_eq!(a.key(Keycode::Z), None);
+        assert_eq!(a.sel, 0);
+        assert_eq!(a.key(Keycode::C), None);
+        assert_eq!(a.sel, 1);
+        assert_eq!(a.key(Keycode::Up), None);
+        assert_eq!(a.sel, 0);
+        assert_eq!(a.key(Keycode::Tab), None);
+        assert_eq!(a.sel, 1);
     }
 
     #[test]

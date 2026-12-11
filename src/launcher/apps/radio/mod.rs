@@ -155,7 +155,7 @@ impl Radio {
             station_search: None, podcast_query: "music".into(), saved_shows: false,
             editing: false, search: LineEdit::default(), loading: false,
             error: None, tx, rx, serial: 0, last_audio: None, last_anim: std::time::Instant::now(), drew_busy: std::cell::Cell::new(false), busy_step: 0,
-            mock: std::env::var("HARBOUR_MOCK").is_ok_and(|x| x == "1" || x == "true"),
+            mock: crate::system::runtime::force_mock_content(),
         }
     }
 
@@ -920,6 +920,15 @@ fn draw_error(c: &mut Canvas, ctx: &Ctx, err: &str) {
 impl LauncherApp for Radio {
     fn title(&self) -> String { crate::launcher::i18n::tr_s("Radio") }
 
+    fn sizing(&self) -> crate::launcher::app::Sizing {
+        crate::launcher::app::Sizing::Flexible
+    }
+
+    /// Dial, cassette and lists are drawn for 320×170; a big first open wastes the desk.
+    fn desk_size(&self) -> Option<(i32, i32)> {
+        Some((crate::grid::SCREEN_W, crate::grid::SCREEN_H))
+    }
+
     fn help(&self) -> Vec<(String, String)> {
         let k = |a: &str, b: &str| (a.to_string(), b.to_string());
         vec![
@@ -1176,6 +1185,12 @@ mod tests {
         assert!(!app.loading);
         app.band_step(1);
         assert_eq!(app.band, 0);
+    }
+
+    #[test]
+    fn desk_opens_on_the_cardputer_face() {
+        use crate::launcher::app::LauncherApp;
+        assert_eq!(Radio::new().desk_size(), Some((crate::grid::SCREEN_W, crate::grid::SCREEN_H)));
     }
 
     #[test]

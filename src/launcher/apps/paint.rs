@@ -212,7 +212,7 @@ pub struct Paint {
 }
 
 fn scratch_mode() -> bool {
-    matches!(std::env::var("HARBOUR_MOCK").as_deref(), Ok("1" | "true" | "yes" | "on"))
+    crate::system::runtime::force_mock_content()
 }
 
 pub fn pictures_dir() -> PathBuf {

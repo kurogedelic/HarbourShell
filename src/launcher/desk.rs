@@ -39,6 +39,8 @@ pub struct Win<T> {
     pub flexible: bool,
     /// What the window shows. The host keeps the focused window's screen elsewhere (None here).
     pub slot: Option<T>,
+    /// Stable identity for single-instance apps (`builtin:settings`, `app:graph`, `folder:Games`…).
+    pub key: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,15 +185,26 @@ impl<T> Desk<T> {
     /// Open a window (on top, focused) of `size`: in the first free place, scanning from the
     /// top-left of the free area; when nothing is free, cascading from the last one. Returns its id.
     pub fn open(&mut self, size: (i32, i32), flexible: bool, slot: Option<T>) -> WinId {
+        self.open_keyed(size, flexible, slot, None)
+    }
+
+    /// Like [`Desk::open`], and remembers `key` so a later launch can raise this window instead of
+    /// opening another copy.
+    pub fn open_keyed(&mut self, size: (i32, i32), flexible: bool, slot: Option<T>, key: Option<String>) -> WinId {
         let size = self.clamp_size(size);
         let (x, y) = self.free_place(size).unwrap_or_else(|| self.cascade_place(size));
         self.next_place = (x + CASCADE, y + CASCADE);
         let id = self.next_id;
         self.next_id += 1;
         let rect = self.keep_on_desk(Rect::new(x, y, size.0 as u32, size.1 as u32));
-        self.wins.push(Win { id, rect, flexible, slot });
+        self.wins.push(Win { id, rect, flexible, slot, key });
         self.desk_focus = false;
         id
+    }
+
+    /// The open window with this single-instance key, if any.
+    pub fn find_key(&self, key: &str) -> Option<WinId> {
+        self.wins.iter().find(|w| w.key.as_deref() == Some(key)).map(|w| w.id)
     }
 
     /// The first place (16 px steps, rows first) where a window of `size` touches no other window.
@@ -536,5 +549,19 @@ mod tests {
         assert_eq!(d.close(a), Some(Some("home")));
         assert!(d.is_empty());
         assert_eq!(d.focused(), None, "no windows left: Home has the focus");
+    }
+
+    #[test]
+    fn a_keyed_window_can_be_found_and_raised_instead_of_opened_again() {
+        let mut d = desk();
+        let a = d.open_keyed((320, 170), false, Some("first"), Some("app:graph".into()));
+        let b = d.open_keyed((320, 170), false, Some("second"), Some("app:timer".into()));
+        assert_eq!(d.find_key("app:graph"), Some(a));
+        assert_eq!(d.find_key("app:timer"), Some(b));
+        assert_eq!(d.find_key("app:paint"), None);
+        assert_eq!(d.focused(), Some(b));
+        d.raise(a);
+        assert_eq!(d.focused(), Some(a));
+        assert_eq!(d.len(), 2, "raising does not open another copy");
     }
 }

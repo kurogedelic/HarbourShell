@@ -2110,7 +2110,7 @@ pub fn make() -> Box<dyn LauncherApp> {
 
 /// The shared core for Interceptor (wireless) and Hardware (wired).
 pub fn make_side(side: Side) -> Box<dyn LauncherApp> {
-    let mock = cfg!(not(target_os = "linux")) || matches!(std::env::var("HARBOUR_MOCK").as_deref(), Ok("1" | "true" | "yes" | "on"));
+    let mock = crate::system::runtime::simulate_hardware();
     Box::new(Interceptor::with_side(mock, side))
 }
 

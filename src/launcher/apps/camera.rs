@@ -354,7 +354,7 @@ pub struct Camera {
 }
 
 pub fn make() -> Box<dyn LauncherApp> {
-    let mock = cfg!(not(target_os = "linux")) || matches!(std::env::var("HARBOUR_MOCK").as_deref(), Ok("1" | "true" | "yes" | "on"));
+    let mock = crate::system::runtime::simulate_hardware();
     let backend: Arc<dyn Backend> = if mock { Arc::new(backend::Mock::from_env()) } else { real_backend() };
     let mut cam = Camera::new(backend, pictures_dir());
     cam.use_config(config::default_path());
@@ -625,6 +625,15 @@ impl LauncherApp for Camera {
         false
     }
 
+    fn sizing(&self) -> crate::launcher::app::Sizing {
+        crate::launcher::app::Sizing::Flexible
+    }
+
+    /// Preview and meters stay on the Cardputer face; growing the window only leaves empty chrome.
+    fn desk_size(&self) -> Option<(i32, i32)> {
+        Some((crate::grid::SCREEN_W, crate::grid::SCREEN_H))
+    }
+
     fn help(&self) -> Vec<(String, String)> {
         let k = |a: &str, b: &str| (a.to_string(), b.to_string());
         vec![
@@ -641,6 +650,7 @@ impl LauncherApp for Camera {
     }
 
     fn menu(&self) -> Vec<MenuItem> {
+        let simulated = crate::system::runtime::simulate_hardware();
         let dev = self.device().map(|d| chrome_short(&d.name)).unwrap_or_else(|| "none".into());
         let res = self.info.as_ref().map(|i| format!("{}x{}", i.w, i.h)).unwrap_or_else(|| "-".into());
         let mut v = vec![
@@ -650,6 +660,9 @@ impl LauncherApp for Camera {
             MenuItem::new("res", format!("Resolution: {res}")),
             MenuItem::new("reset", "Reset Controls"),
         ];
+        if simulated {
+            v.insert(1, MenuItem::new("sim", "Simulated preview"));
+        }
         if self.last_saved.is_some() {
             v.push(MenuItem::new("open", "Open Last in Images"));
         }
@@ -975,10 +988,22 @@ mod tests {
         let cam = Camera::new(Arc::new(Fake(vec![dev("/dev/video0")])), std::env::temp_dir());
         let labels: Vec<String> = cam.menu().iter().map(|m| m.label.clone()).collect();
         assert_eq!(labels[0], "Capture");
-        assert!(labels[1].starts_with("Device: Cam"), "{labels:?}");
-        assert_eq!(labels[2], "Mode: Dither");
-        assert!(labels[3].starts_with("Resolution:"));
+        let mut i = 1;
+        if crate::system::runtime::simulate_hardware() {
+            assert_eq!(labels[i], "Simulated preview", "{labels:?}");
+            i += 1;
+        }
+        assert!(labels[i].starts_with("Device: Cam"), "{labels:?}");
+        assert_eq!(labels[i + 1], "Mode: Dither");
+        assert!(labels[i + 2].starts_with("Resolution:"));
         assert!(!labels.iter().any(|l| l.starts_with("Open Last")), "nothing captured yet");
+    }
+
+    #[test]
+    fn desk_opens_on_the_cardputer_face() {
+        use crate::launcher::app::LauncherApp;
+        let cam = Camera::new(Arc::new(Fake(vec![dev("/dev/video0")])), std::env::temp_dir());
+        assert_eq!(cam.desk_size(), Some((crate::grid::SCREEN_W, crate::grid::SCREEN_H)));
     }
 
     #[test]

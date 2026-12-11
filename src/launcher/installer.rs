@@ -160,7 +160,7 @@ pub struct Installer {
 
 impl Installer {
     pub fn new(req: InstallReq) -> Self {
-        let mock = cfg!(not(target_os = "linux")) || matches!(std::env::var("HARBOUR_MOCK").as_deref(), Ok("1" | "true" | "yes" | "on"));
+        let mock = crate::system::runtime::simulate_hardware();
         Self { req, stage: Stage::Ask, password: String::new(), sel: 1, rx: None, last_line: String::new(), tick: 0, mock, started: None }
     }
 
@@ -176,13 +176,16 @@ impl Installer {
     }
 
     pub fn key(&mut self, key: Keycode) -> Out {
-        match (&self.stage, key) {
+        // Cardputer letter arrows (Z/C/F/X) → Left/Right/Up/Down. Password text still
+        // arrives as Input::Text; these keys only move the Cancel / Install focus.
+        let nav = crate::platform::keys::arrow_alias(key);
+        match (&self.stage, nav) {
             (Stage::Ask, Keycode::Escape) => return self.cancel(),
             (Stage::Ask, Keycode::Backspace) => {
                 self.password.pop();
             }
-            (Stage::Ask, Keycode::Left) => self.sel = 0,
-            (Stage::Ask, Keycode::Right) => self.sel = 1,
+            (Stage::Ask, Keycode::Left | Keycode::Up) => self.sel = 0,
+            (Stage::Ask, Keycode::Right | Keycode::Down) => self.sel = 1,
             (Stage::Ask, Keycode::Tab) => self.sel = 1 - self.sel,
             (Stage::Ask, Keycode::Return | Keycode::KpEnter) => {
                 if self.sel == 0 {
@@ -291,8 +294,21 @@ impl Installer {
                 }
                 let [cancel, ok] = ask_buttons(r);
                 let ready = !self.needs_password() || !self.password.is_empty();
-                draw_button(c, fs, tm, cancel, "Cancel", BtnState { default: self.sel == 0, ..Default::default() });
-                draw_button(c, fs, tm, ok, if self.req.removes() { "Uninstall" } else { "Install" }, BtnState { default: self.sel == 1, disabled: !ready, ..Default::default() });
+                // Install stays the default ring; the focused button gets hover + a dotted focus mark
+                // so Left/Right (and Z/C on Cardputer) clearly move between Cancel and Install.
+                for (i, (b, label)) in [(cancel, "Cancel"), (ok, if self.req.removes() { "Uninstall" } else { "Install" })].into_iter().enumerate() {
+                    let st = BtnState {
+                        default: i == 1,
+                        hover: i == self.sel && i != 1,
+                        disabled: i == 1 && !ready,
+                        ..Default::default()
+                    };
+                    draw_button(c, fs, tm, b, label, st);
+                    if i == self.sel {
+                        crate::dither::fill(c, Rect::new(b.x() + 2, b.y() + 2, b.width() - 4, 1), ink, crate::dither::Pattern::Half);
+                        crate::dither::fill(c, Rect::new(b.x() + 2, b.y() + b.height() as i32 - 3, b.width() - 4, 1), ink, crate::dither::Pattern::Half);
+                    }
+                }
             }
             Stage::Running => {
                 let t = if self.req.removes() { format!("Uninstalling {}...", self.req.what()) } else { format!("Installing {}...", self.req.what()) };
@@ -603,5 +619,28 @@ mod tests {
         i.text("abc");
         assert_eq!(i.key(Keycode::Escape), Out::Close { installed: false });
         assert!(i.password.is_empty());
+    }
+
+    #[test]
+    fn ask_arrows_move_cancel_install_focus() {
+        let mut i = Installer::new(InstallReq::ime_dict());
+        i.mock = true;
+        assert_eq!(i.sel, 1);
+        assert_eq!(i.key(Keycode::Left), Out::Stay);
+        assert_eq!(i.sel, 0);
+        assert_eq!(i.key(Keycode::Right), Out::Stay);
+        assert_eq!(i.sel, 1);
+        // Cardputer letter arrows + Up/Down / Tab.
+        assert_eq!(i.key(Keycode::Z), Out::Stay);
+        assert_eq!(i.sel, 0);
+        assert_eq!(i.key(Keycode::C), Out::Stay);
+        assert_eq!(i.sel, 1);
+        assert_eq!(i.key(Keycode::F), Out::Stay);
+        assert_eq!(i.sel, 0);
+        assert_eq!(i.key(Keycode::X), Out::Stay);
+        assert_eq!(i.sel, 1);
+        assert_eq!(i.key(Keycode::Tab), Out::Stay);
+        assert_eq!(i.sel, 0);
+        assert_eq!(i.key(Keycode::Escape), Out::Close { installed: false });
     }
 }

@@ -125,7 +125,7 @@ pub fn pretend() -> Option<String> {
 
 /// May this run ask GitHub at all? (Not in mock runs, not in the web build.)
 pub fn can_ask() -> bool {
-    !crate::rt::WEB && !matches!(std::env::var("HARBOUR_MOCK").as_deref(), Ok("1" | "true" | "yes" | "on"))
+    !crate::rt::WEB && !crate::system::runtime::force_mock_content()
 }
 
 /// Ask for the latest release's version (blocks: call it on a worker thread).

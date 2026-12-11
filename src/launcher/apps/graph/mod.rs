@@ -173,7 +173,7 @@ pub fn make() -> Box<dyn LauncherApp> {
 }
 
 fn mock() -> bool {
-    matches!(std::env::var("HARBOUR_MOCK").as_deref(), Ok("1" | "true" | "yes" | "on"))
+    crate::system::runtime::force_mock_content()
 }
 
 /// Where `.graph` files go.
@@ -702,9 +702,23 @@ impl Graph {
     }
 
     fn panel_click(&mut self, x: i32, y: i32, clicks: u8) {
+        let l = Layout::now(self.maximized);
+        if let Some(p) = l.panel {
+            // Title row: open presets / modes without going through the app menu.
+            if contains(p, x, y) && y < ROWS_Y {
+                if x >= p.right() - p.width() as i32 / 3 {
+                    // Right third: cycle modes; left/centre: presets picker.
+                    let modes = Mode::ALL;
+                    let i = modes.iter().position(|m| *m == self.doc.mode).unwrap_or(0);
+                    self.switch_mode(modes[(i + 1) % modes.len()]);
+                } else {
+                    self.ask_preset();
+                }
+                return;
+            }
+        }
         let Some(k) = self.row_at(x, y) else { return };
         self.set_cursor(k);
-        let l = Layout::now(self.maximized);
         let row = l.row_rect(k - self.scroll);
         match self.row() {
             Row::Formula(_) => self.open_editor(),
@@ -792,15 +806,13 @@ impl Graph {
         let ink = tm.get_color("foreground");
         let faint = widgets::secondary_ink(tm);
         let line = tm.get_color("line");
-        // Title row: the picture's name, and the mode when there is room.
+        // Title row: name opens presets; mode (right) cycles modes on click.
         let title_y = widgets::text_origin(TOP, grid::ROW_H);
-        let title = fit(fs, &tr_s(&self.doc.title), p.width() as i32 - 4);
-        fs.draw_text_bold(c, p.x() + 2, title_y, &title, ink);
         let mode = tr(self.doc.mode.name());
         let mw = fs.measure_text(mode);
-        if fs.measure_text(&title) + 1 + 8 + mw <= p.width() as i32 - 4 {
-            fs.draw_text(c, p.right() - 2 - mw, title_y, mode, faint);
-        }
+        let title = fit(fs, &tr_s(&self.doc.title), p.width() as i32 - 4 - mw - 6);
+        fs.draw_text_bold(c, p.x() + 2, title_y, &title, ink);
+        fs.draw_text(c, p.right() - 2 - mw, title_y, mode, faint);
         ui::fill_rect(c, Rect::new(p.x(), ROWS_Y - 1, p.width(), 1), ink);
 
         let rows = self.rows();
@@ -979,17 +991,32 @@ impl LauncherApp for Graph {
     }
 
     fn context_menu(&mut self, x: i32, y: i32, _ctx: &Ctx) -> Option<Vec<MenuItem>> {
-        if self.editor.is_some() || !contains(Layout::now(self.maximized).canvas(), x, y) {
+        if self.editor.is_some() {
             return None;
         }
-        Some(vec![
-            MenuItem::new("home", "Reset view"),
-            MenuItem::new("grid", if self.doc.grid { "Hide grid" } else { "Show grid" }),
-            MenuItem::new("max", if self.maximized { "Show sliders" } else { "Maximize" }),
-            MenuItem::new("seed", "New seed"),
-            MenuItem::new("play", if self.playing { "Pause" } else { "Play" }),
-            MenuItem::new("export", "Export PNG"),
-        ])
+        let mut v = vec![MenuItem::new("presets", "Presets..."), MenuItem::new("edit", "Edit formulas...")];
+        for (id, m) in [
+            ("mode_function", Mode::Function),
+            ("mode_polar", Mode::Polar),
+            ("mode_parametric", Mode::Parametric),
+            ("mode_terrain", Mode::Terrain),
+            ("mode_voronoi", Mode::Voronoi),
+            ("mode_field", Mode::Field),
+        ] {
+            let mark = if self.doc.mode == m { "* " } else { "" };
+            v.push(MenuItem::new(id, format!("{mark}{}", tr(m.name()))));
+        }
+        if contains(Layout::now(self.maximized).canvas(), x, y) {
+            v.extend([
+                MenuItem::new("home", "Reset view"),
+                MenuItem::new("grid", if self.doc.grid { "Hide grid" } else { "Show grid" }),
+                MenuItem::new("max", if self.maximized { "Show sliders" } else { "Maximize" }),
+                MenuItem::new("seed", "New seed"),
+                MenuItem::new("play", if self.playing { "Pause" } else { "Play" }),
+            ]);
+        }
+        v.push(MenuItem::new("export", "Export PNG"));
+        Some(v)
     }
 
     fn menu_action(&mut self, id: &str, ctx: &Ctx) -> AppAction {

@@ -211,12 +211,12 @@ impl Backend for Mock {
         Probe {
             devices: vec![Device {
                 path: "mock".into(),
-                name: "Test pattern".into(),
+                name: "Demo camera".into(),
                 uvc: true,
                 formats: vec![MJPG, YUYV],
                 sizes: vec![(320, 240), (640, 480), (1280, 720)],
             }],
-            notes: vec!["mock: test pattern".into()],
+            notes: vec!["demo: synthetic preview (no hardware camera on this host)".into()],
         }
     }
 

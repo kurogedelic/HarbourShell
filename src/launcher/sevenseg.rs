@@ -34,8 +34,25 @@ pub fn insert_atlas(assets: &mut AssetStore, key: &str, path: &str) -> Result<()
 
 /// Draw one atlas digit (`cw` x `ch` cell) at (x, y).
 pub fn draw_atlas_digit(c: &mut Canvas, assets: &mut AssetStore, key: &str, cw: i32, ch: i32, digit: usize, x: i32, y: i32, color: Color) {
+    draw_atlas_digit_scaled(c, assets, key, cw, ch, digit, x, y, 1, color);
+}
+
+/// Draw one atlas digit scaled by `scale` (Radio uses 1; Timer uses 2 for a larger readout).
+pub fn draw_atlas_digit_scaled(
+    c: &mut Canvas,
+    assets: &mut AssetStore,
+    key: &str,
+    cw: i32,
+    ch: i32,
+    digit: usize,
+    x: i32,
+    y: i32,
+    scale: i32,
+    color: Color,
+) {
+    let scale = scale.max(1);
     let src = Rect::new(atlas_cell(digit) as i32 * cw, 0, cw as u32, ch as u32);
-    let _ = assets.blit_tinted_src(c, key, src, Rect::new(x, y, cw as u32, ch as u32), color);
+    let _ = assets.blit_tinted_src(c, key, src, Rect::new(x, y, (cw * scale) as u32, (ch * scale) as u32), color);
 }
 
 /// Segment bits: a (top), b (top right), c (bottom right), d (bottom),

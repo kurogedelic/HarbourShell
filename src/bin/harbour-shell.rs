@@ -412,10 +412,10 @@ fn main() -> Result<(), String> {
         b.step(Stage::Input, &mut canvas, &mut host, &mut fb);
     }
     // System backend and shared config.
-    let sys: Arc<dyn Backend> = if cfg!(target_os = "linux") && !env_bool("HARBOUR_MOCK") {
-        Arc::new(LinuxBackend::new())
-    } else {
+    let sys: Arc<dyn Backend> = if harbour_shell::system::runtime::simulate_hardware() {
         Arc::new(MockBackend::new())
+    } else {
+        Arc::new(LinuxBackend::new())
     };
     let cfg = Arc::new(Mutex::new(Config::load(config::default_path())));
     fs.display_cavs = true; // the title face is always Chicago (the Display setting was removed)
@@ -556,6 +556,8 @@ fn main() -> Result<(), String> {
     let mut agent_prog_t = Instant::now();
     let mut home_toggle_due: Option<Instant> = None;
     let mut pending_launch: Option<Target> = None;
+    // Single-instance key for the next desk window (`builtin:graph`, `folder:Games`, …).
+    let mut pending_desk_key: Option<String> = None;
     let mut inject: Vec<Input> = Vec::new();
     let mut deferred: Vec<Input> = Vec::new();
     // Mouse pointer: shown while the mouse moves, hidden after a few idle seconds
@@ -1823,10 +1825,12 @@ fn main() -> Result<(), String> {
                                 }
                                 if let Some(name) = act.strip_prefix("app_") {
                                     pending_launch = resolve_target(name, &apps).map(|(t, _)| t);
+                                    pending_desk_key = pending_launch.as_ref().and_then(target_desk_key);
                                 } else if let Some(section) = act.strip_prefix("set_") {
                                     if let Screen::Settings(s) = &mut screen { s.flush(); }
                                     let mut st = Box::new(Settings::new(sys.clone(), cfg.clone(), order_path.clone(), app_refs(&apps)));
                                     st.open_section(section);
+                                    pending_desk_key = Some("builtin:settings".into());
                                     screen = Screen::Settings(st);
                                 } else {
                                     match act {
@@ -1864,6 +1868,7 @@ fn main() -> Result<(), String> {
                                     if desk.is_some() {
                                         // On a desk Help is a window of its own, beside the screen it explains.
                                         desk_to_home(&mut desk, &mut fid, &mut screen, &mut prev_home);
+                                        pending_desk_key = Some("builtin:help".into());
                                         screen = Screen::App(Box::new(harbour_shell::launcher::help::HelpApp::new(&name, rows)));
                                     } else {
                                         help = Some(harbour_shell::launcher::help::HelpView::new(&name, rows));
@@ -1874,12 +1879,19 @@ fn main() -> Result<(), String> {
                                     toggle_agent(&mut agent_open, &mut agent, &cfg, &mut toast);
                                 } else {
                                     agent_open = false;
-                                    let mut st = match std::mem::replace(&mut screen, Screen::Home) {
-                                        Screen::Settings(b) => b,
-                                        _ => Box::new(Settings::new(sys.clone(), cfg.clone(), order_path.clone(), app_refs(&apps))),
-                                    };
-                                    if let Some(pg) = page { st.open_system_page(pg); }
-                                    screen = Screen::Settings(st);
+                                    desk_to_home(&mut desk, &mut fid, &mut screen, &mut prev_home);
+                                    pending_desk_key = Some("builtin:settings".into());
+                                    if raise_keyed_window(&mut desk, &mut fid, &mut screen, "builtin:settings") {
+                                        pending_desk_key = None;
+                                        prev_home = false;
+                                        if let (Some(pg), Screen::Settings(st)) = (page, &mut screen) {
+                                            st.open_system_page(pg);
+                                        }
+                                    } else {
+                                        let mut st = Box::new(Settings::new(sys.clone(), cfg.clone(), order_path.clone(), app_refs(&apps)));
+                                        if let Some(pg) = page { st.open_system_page(pg); }
+                                        screen = Screen::Settings(st);
+                                    }
                                 }
                                 dirty = true;
                             } else if agent_open {
@@ -1911,7 +1923,10 @@ fn main() -> Result<(), String> {
                                 match id.as_str() {
                                     "hf_open" => match home.handle_key(Keycode::Return) {
                                         HomeAction::Open(i) => open = Some(i),
-                                        HomeAction::OpenFolder(i) => screen = Screen::App(Box::new(harbour_shell::launcher::folder_window::FolderWindow::new(&home, i))),
+                                        HomeAction::OpenFolder(i) => {
+                                            pending_desk_key = home.folders.list.get(i).map(|f| format!("folder:{}", f.name));
+                                            screen = Screen::App(Box::new(harbour_shell::launcher::folder_window::FolderWindow::new(&home, i)));
+                                        }
                                         HomeAction::Zoom { from, to } => zoom = Some(Zoom { t: 0.0, from, to, pending: None }),
                                         _ => {}
                                     },
@@ -2060,6 +2075,7 @@ fn main() -> Result<(), String> {
                         match home.handle_key(key) {
                             HomeAction::Open(i) if !repeat => open = Some(i),
                             HomeAction::OpenFolder(i) if !repeat => {
+                                pending_desk_key = home.folders.list.get(i).map(|f| format!("folder:{}", f.name));
                                 screen = Screen::App(Box::new(harbour_shell::launcher::folder_window::FolderWindow::new(&home, i)));
                             }
                             HomeAction::Zoom { from, to } if !repeat => {
@@ -2217,19 +2233,49 @@ fn main() -> Result<(), String> {
             match name.as_deref() {
                 None => toast = Some(say(fileops::cannot_open_reason(&path))),
                 Some("Text Editor") => {
+                    pending_desk_key = Some("builtin:texteditor".into());
+                    if desk.as_ref().and_then(|d| d.find_key("builtin:texteditor")).is_some() {
+                        desk_to_home(&mut desk, &mut fid, &mut screen, &mut prev_home);
+                        if raise_keyed_window(&mut desk, &mut fid, &mut screen, "builtin:texteditor") {
+                            pending_desk_key = None;
+                            prev_home = false;
+                        }
+                    }
                     if matches!(screen, Screen::Editor) && editor.is_dirty() {
                         unsaved = Some(UnsavedCard::new(&note_name(&note_path)));
                         unsaved_then = EditorNext::Open(path);
                     } else {
                         run_next = Some(EditorNext::Open(path));
+                        if !matches!(screen, Screen::Editor) {
+                            screen = Screen::Editor;
+                        }
                     }
                 }
                 Some(n) => match harbour_shell::launcher::apps::REGISTRY.iter().find(|d| d.name == n || d.id == n) {
                     Some(d) => {
-                        let mut a = (d.make)();
-                        match a.open_path(&path) {
-                            Ok(()) => screen = Screen::App(a),
-                            Err(e) => toast = Some(say(format!("{n}: {e}"))),
+                        let key = format!("builtin:{}", d.id);
+                        if desk.as_ref().and_then(|dk| dk.find_key(&key)).is_some() {
+                            desk_to_home(&mut desk, &mut fid, &mut screen, &mut prev_home);
+                            if raise_keyed_window(&mut desk, &mut fid, &mut screen, &key) {
+                                pending_desk_key = None;
+                                prev_home = false;
+                                if let Screen::App(a) = &mut screen {
+                                    match a.open_path(&path) {
+                                        Ok(()) => {}
+                                        Err(e) => toast = Some(say(format!("{n}: {e}"))),
+                                    }
+                                }
+                            }
+                        } else {
+                            let mut a = (d.make)();
+                            match a.open_path(&path) {
+                                Ok(()) => {
+                                    desk_to_home(&mut desk, &mut fid, &mut screen, &mut prev_home);
+                                    pending_desk_key = Some(key);
+                                    screen = Screen::App(a);
+                                }
+                                Err(e) => toast = Some(say(format!("{n}: {e}"))),
+                            }
                         }
                     }
                     None => toast = Some(say(format!("{n} is not installed"))),
@@ -2242,17 +2288,27 @@ fn main() -> Result<(), String> {
         if let Some((key, target)) = harbour_shell::launcher::folder_window::take_launch() {
             desk_to_home(&mut desk, &mut fid, &mut screen, &mut prev_home);
             home.record_launch(&key);
+            pending_desk_key = target_desk_key(&target);
             pending_launch = Some(target);
         }
         let launch: Option<Target> = match open {
             Some(i) => home.items.get(i).cloned().map(|item| {
                 home.record_launch(&item.key());
+                match item.kind {
+                    harbour_shell::launcher::home::Kind::Folder(fi) => {
+                        pending_desk_key = home.folders.list.get(fi).map(|f| format!("folder:{}", f.name));
+                    }
+                    _ => pending_desk_key = target_desk_key(&item.target),
+                }
                 item.target
             }),
             None => pending_launch.take(),
         };
         if let Some(target) = launch {
             {
+                if pending_desk_key.is_none() {
+                    pending_desk_key = target_desk_key(&target);
+                }
                 match target {
                     Target::Builtin(Builtin::Settings) => {
                         screen = Screen::Settings(Box::new(Settings::new(
@@ -2286,6 +2342,7 @@ fn main() -> Result<(), String> {
                     Target::External(id) => {
                         if let Some(app) = apps.iter().find(|a| a.id == id).cloned() {
                             if app.terminal {
+                                pending_desk_key = Some("builtin:terminal".into());
                                 let spawned = desktop_entry::exec_argv(&app.exec)
                                     .ok_or_else(|| "Exec not allowed".to_string())
                                     .and_then(|argv| Terminal::spawn(&argv, Some(&workdir), shared.clone(), app.sysplause));
@@ -2294,6 +2351,7 @@ fn main() -> Result<(), String> {
                                     Err(e) => toast = Some(Toast { text: format!("{}: {e}", app.name), fraction: None, until: Instant::now() + Duration::from_secs(3) }),
                                 }
                             } else {
+                                pending_desk_key = None;
                                 run_external(&fs, &tm, &app, &workdir, &shared, &mut canvas, &mut host, &mut fb, &rx, &mut toast, &mut dirty, &mut last_input);
                                 apps = load_apps(&app_dir, &order_path);
                                 rebuild_home(&mut home, &apps, &mut assets, &cfg);
@@ -2669,17 +2727,35 @@ fn main() -> Result<(), String> {
             // and an app that goes back to Home closes its window (zooming back).
             let now_home = matches!(screen, Screen::Home);
             if prev_home && !now_home {
-                let flexible = screen_flexible(&screen);
-                let asked = if let Screen::App(a) = &screen { a.desk_size() } else { None };
-                let size = asked.unwrap_or_else(|| d.initial_size(flexible));
-                let id = d.open(size, flexible, None);
-                fid = Some(id);
-                if let Some(w) = d.get(id) {
-                    let from = harbour_shell::grid::with_surface(d.size, || home.selected_icon_rect());
-                    desk_zoom = Some((0.0, from, harbour_shell::launcher::desk::outer(w.rect), Some(id)));
+                let key = pending_desk_key.take().or_else(|| screen_desk_key(&screen));
+                let existing = key.as_deref().and_then(|k| d.find_key(k));
+                if let Some(id) = existing {
+                    if fid == Some(id) && !matches!(screen, Screen::Home) {
+                        // Already focused on this window (raised earlier this frame).
+                    } else {
+                        // Same app already open: drop the duplicate screen and raise the existing window.
+                        drop(std::mem::replace(&mut screen, Screen::Home));
+                        d.raise(id);
+                        if let Some(inc) = d.get_mut(id).and_then(|w| w.slot.take()) {
+                            screen = inc;
+                            fid = Some(id);
+                        }
+                    }
+                    force_full = true;
+                    dirty = true;
+                } else {
+                    let flexible = screen_flexible(&screen);
+                    let asked = if let Screen::App(a) = &screen { a.desk_size() } else { None };
+                    let size = asked.unwrap_or_else(|| d.initial_size(flexible));
+                    let id = d.open_keyed(size, flexible, None, key);
+                    fid = Some(id);
+                    if let Some(w) = d.get(id) {
+                        let from = harbour_shell::grid::with_surface(d.size, || home.selected_icon_rect());
+                        desk_zoom = Some((0.0, from, harbour_shell::launcher::desk::outer(w.rect), Some(id)));
+                    }
+                    force_full = true;
+                    dirty = true;
                 }
-                force_full = true;
-                dirty = true;
             } else if !prev_home && now_home {
                 if let Some(f) = fid.take() {
                     if let Some(w) = d.get(f) {
@@ -3425,6 +3501,68 @@ fn desk_to_home(desk: &mut Option<Desk<Screen>>, fid: &mut Option<WinId>, screen
     }
     d.focus_desk();
     *prev_home = true;
+}
+
+/// Stable desk key for a Home launch target (built-ins only; external non-terminal apps are exclusive).
+fn target_desk_key(target: &Target) -> Option<String> {
+    match target {
+        Target::Builtin(b) => {
+            let id = b.id();
+            (!id.is_empty()).then(|| format!("builtin:{id}"))
+        }
+        Target::External(_) => None,
+    }
+}
+
+/// Best-effort key from an already-built screen (when the launch path did not set one).
+fn screen_desk_key(screen: &Screen) -> Option<String> {
+    match screen {
+        Screen::Home => None,
+        Screen::Settings(_) => Some("builtin:settings".into()),
+        Screen::Calculator => Some("builtin:calculator".into()),
+        Screen::Clock => Some("builtin:clock".into()),
+        Screen::Snake => Some("builtin:snake".into()),
+        Screen::Editor => Some("builtin:texteditor".into()),
+        Screen::Terminal(_) => Some("builtin:terminal".into()),
+        Screen::App(a) => {
+            let title = a.title();
+            for d in harbour_shell::launcher::apps::REGISTRY {
+                if harbour_shell::launcher::i18n::app_name(d.id) == title {
+                    return Some(format!("builtin:{}", d.id));
+                }
+            }
+            if harbour_shell::launcher::i18n::app_name("monitor") == title {
+                return Some("builtin:monitor".into());
+            }
+            if a.esc_closes() {
+                // Help or a folder window: key by title so the same folder/help raises.
+                return Some(format!("win:{title}"));
+            }
+            Some(format!("win:{title}"))
+        }
+    }
+}
+
+/// Bring a keyed background window to the front and move its screen into `screen`.
+fn raise_keyed_window(
+    desk: &mut Option<Desk<Screen>>,
+    fid: &mut Option<WinId>,
+    screen: &mut Screen,
+    key: &str,
+) -> bool {
+    let Some(d) = desk.as_mut() else { return false };
+    let Some(id) = d.find_key(key) else { return false };
+    d.raise(id);
+    if let Some(inc) = d.get_mut(id).and_then(|w| w.slot.take()) {
+        *screen = inc;
+        *fid = Some(id);
+        true
+    } else if d.focused() == Some(id) {
+        *fid = Some(id);
+        true
+    } else {
+        false
+    }
 }
 
 /// The system cursor in Harbour's arrow (`chrome::CURSOR_ART`), `scale` times bigger like the

@@ -560,8 +560,24 @@ impl LauncherApp for Files {
         if let Some(i) = self.row_at(x, y) {
             self.cursor = i;
         }
-        let mut v = self.menu();
-        v.insert(v.len().saturating_sub(4), MenuItem::new("up", "Go up"));
+        let mut v = Vec::new();
+        if self.selected().is_some() {
+            v.extend([
+                MenuItem::new("open", "Open"),
+                MenuItem::new("with", "Open With..."),
+                MenuItem::new("rename", "Rename..."),
+                MenuItem::new("delete", "Delete..."),
+                MenuItem::new("info", "Info..."),
+                MenuItem::new("copy", "Copy"),
+                MenuItem::new("cut", "Cut"),
+            ]);
+        } else {
+            v.push(MenuItem::new("newdir", "New Folder..."));
+            if self.clip.is_some() {
+                v.push(MenuItem::new("paste", "Paste"));
+            }
+        }
+        v.push(MenuItem::new("up", "Go up"));
         Some(v)
     }
 
