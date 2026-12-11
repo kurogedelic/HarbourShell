@@ -1125,7 +1125,7 @@ pub struct Music {
 
 pub fn make() -> Box<dyn LauncherApp> {
     let root = crate::launcher::fileops::user_dir(crate::launcher::fileops::UserDir::Music);
-    let mock = std::env::var("HARBOUR_MOCK").map(|v| v == "1" || v == "true").unwrap_or(false);
+    let mock = crate::system::runtime::force_mock_content();
     let mut m = Music::new(Box::new(Ffplay { min_start: Duration::ZERO }), Vec::new());
     let progress = Arc::new(library::Progress::default());
     // Mock mode pretends the device is slow, so the progress bars can be seen.
@@ -1592,7 +1592,13 @@ impl LauncherApp for Music {
                 v.push(MenuItem::new("play", "Play"));
             }
         }
-        v.extend(self.menu());
+        v.extend([
+            MenuItem::new("pause", "Play / Pause"),
+            MenuItem::new("next", "Next track"),
+            MenuItem::new("prev", "Previous track"),
+            MenuItem::new("eq", "Equalizer"),
+            MenuItem::new("view", "Cover / bars / wave"),
+        ]);
         Some(v)
     }
 

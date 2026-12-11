@@ -262,9 +262,8 @@ pub struct HarbourTalk {
 }
 
 pub fn make() -> Box<dyn LauncherApp> {
-    // The web demo runs with pretend hardware (HARBOUR_MOCK) but may still reach a real board
-    // through the browser; with no server set it is the demo board there too.
-    let mock = !rt::WEB && matches!(std::env::var("HARBOUR_MOCK").as_deref(), Ok("1" | "true" | "yes" | "on"));
+    // The web demo may still reach a real board; otherwise HARBOUR_MOCK uses the demo board.
+    let mock = !rt::WEB && crate::system::runtime::force_mock_content();
     let store = if mock { Store { dir: None } } else { Store::home() };
     let mut app = HarbourTalk::new(store, mock);
     app.reload_rooms(crate::rt::now().timestamp());

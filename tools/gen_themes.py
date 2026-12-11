@@ -19,6 +19,11 @@ PALETTES = {
     "terminal": ("Terminal", ["#010A02", "#0B3D1A", "#1FA043", "#59F07F", "#D3FFDF"]),
     # light greys with a cool cast in the mid tones: a quiet, neutral desk
     "platinum": ("Platinum", ["#101014", "#555566", "#9999AA", "#DDDDDD", "#FFFFFF"]),
+    # System 7-inspired multicolour experiment: still five tones for the shell pipeline, but the
+    # mid tones carry teal/lavender hue so accents read as colour without retinting every icon.
+    # Cost: one YAML + Settings entry. Full 8/16-colour System 7 (per-pixel hue on icons, dither
+    # patterns, menu rainbow) would need asset layers and widget role growth — not this generator.
+    "classic": ("Classic Color", ["#1A1028", "#2F6F6A", "#7B6BA8", "#C9D5C0", "#F4F0E6"]),
     # Grey panels (HARBOUR_PANEL=gray or an 8-bit grey driver): five greys. Not offered on colour screens.
     "gray": ("Gray", ["#000000", "#404040", "#808080", "#C0C0C0", "#FFFFFF"]),
     # Black-and-white panels (Sharp memory LCDs): the panel shows black, white and an ordered dither

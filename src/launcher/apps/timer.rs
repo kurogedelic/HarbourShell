@@ -1,5 +1,5 @@
-//! Timer: a stopwatch with laps and a countdown timer, drawn with the big
-//! seven-segment digits.
+//! Timer: a stopwatch with laps and a countdown timer. Main digits use the same
+//! atlas seven-segment faces as Radio; tenths use the ordinary gothic text face.
 //!
 //! Left / Right switch between Stopwatch and Timer, Enter or Space start and
 //! pause, L takes a lap, R or Backspace resets. In Timer mode Up / Down set the
@@ -100,15 +100,18 @@ const MAX_SET: Duration = Duration::from_secs(99 * 60 + 59);
 const X0: i32 = grid::MARGIN;
 /// The page starts under the shared folder tab strip (y 36).
 const DIGIT_Y: i32 = widgets::FOLDER_BODY_Y + grid::GUTTER * 2;
-/// The page uses the screen down to y 168 (`grid::APP_FRAME_BOTTOM`): the buttons sit so that
-/// the default button's 3 px ring ends on y 168.
-const BTN_Y: i32 = grid::APP_FRAME_BOTTOM + 1 - 3 - grid::BTN_H;
 const BTN_W: i32 = 56;
-/// The well holds 8 rows of 16 px inside its 1 px frame (y 39..168), its bottom line on y 168.
+/// The well holds 8 rows of 16 px inside its 1 px frame.
 const WELL_ROWS: i32 = 8;
-const WELL_Y: i32 = grid::APP_FRAME_BOTTOM + 1 - (WELL_ROWS * grid::ROW_H + 2);
+const WELL_W: i32 = 116;
+
+fn btn_y() -> i32 {
+    grid::frame_bottom() + 1 - 3 - grid::BTN_H
+}
+
 fn well_rect() -> Rect {
-    Rect::new(196, WELL_Y, 116, (WELL_ROWS * grid::ROW_H + 2) as u32)
+    let y = grid::frame_bottom() + 1 - (WELL_ROWS * grid::ROW_H + 2);
+    Rect::new(grid::sw() - grid::MARGIN - WELL_W, y, WELL_W as u32, (WELL_ROWS * grid::ROW_H + 2) as u32)
 }
 
 impl TimerApp {
@@ -188,7 +191,7 @@ impl TimerApp {
             v.push((Act::Lap, "Lap"));
         }
         v.push((Act::Reset, "Reset"));
-        v.into_iter().enumerate().map(|(i, (a, l))| (Rect::new(X0 + 3 + i as i32 * (BTN_W + grid::GUTTER), BTN_Y, BTN_W as u32, grid::BTN_H as u32), a, l.to_string())).collect()
+        v.into_iter().enumerate().map(|(i, (a, l))| (Rect::new(X0 + 3 + i as i32 * (BTN_W + grid::GUTTER), btn_y(), BTN_W as u32, grid::BTN_H as u32), a, l.to_string())).collect()
     }
 
     fn act(&mut self, a: Act, now: Instant) {
@@ -214,8 +217,12 @@ fn mode_tabs<'a>(ctx: &Ctx, labels: &'a [&'a str], mode: Mode) -> widgets::Tabs<
     widgets::Tabs::folder_fit(ctx.fs, labels, if mode == Mode::Stopwatch { 0 } else { 1 }, ctx.tm)
 }
 
-const DIGIT_W: i32 = 28;
-const DIGIT_H: i32 = 56;
+/// Atlas cell is 14×20; drawn at 2× like a large Radio readout.
+const ATLAS_CW: i32 = 14;
+const ATLAS_CH: i32 = 20;
+const DIGIT_SCALE: i32 = 2;
+const DIGIT_W: i32 = ATLAS_CW * DIGIT_SCALE;
+const DIGIT_H: i32 = ATLAS_CH * DIGIT_SCALE;
 
 /// Which pair of digits a point is over (and whether it is in the upper half).
 fn digit_zone(x: i32, y: i32) -> Option<(Unit, bool)> {
@@ -245,6 +252,16 @@ impl Default for TimerApp {
 impl LauncherApp for TimerApp {
     fn takes_text(&self) -> bool {
         false
+    }
+
+    fn sizing(&self) -> crate::launcher::app::Sizing {
+        crate::launcher::app::Sizing::Flexible
+    }
+
+    /// Digits, buttons and the laps well are laid out for the Cardputer face; a desk still lets
+    /// the grip grow it, but the first open should not swallow three-quarters of the free area.
+    fn desk_size(&self) -> Option<(i32, i32)> {
+        Some((grid::SCREEN_W, grid::SCREEN_H))
     }
 
     /// Tab switches Stopwatch / Timer, so a double Tab here is not the Agent (Alt+Tab is).
@@ -359,7 +376,7 @@ impl LauncherApp for TimerApp {
         self.sw.running() || self.cd.running() || self.finished(now)
     }
 
-    fn draw(&mut self, c: &mut Canvas, _assets: &mut AssetStore, ctx: &Ctx) {
+    fn draw(&mut self, c: &mut Canvas, assets: &mut AssetStore, ctx: &Ctx) {
         let (tm, fs) = (ctx.tm, ctx.fs);
         let now = Instant::now();
         let ink = tm.get_color("foreground");
@@ -372,26 +389,32 @@ impl LauncherApp for TimerApp {
         let labels = mode_labels();
         mode_tabs(ctx, &labels, self.mode).draw_strip(c, fs, tm);
 
-        // Digits.
+        // Digits: Radio atlas at 2×; tenths in gothic (small 7-seg is hard to read).
         let (shown, blink_off) = match self.mode {
             Mode::Stopwatch => (self.sw.elapsed(now), false),
             Mode::Timer => (self.remaining(now), self.finished(now) && ctx.now.timestamp_subsec_millis() % 800 > 400),
         };
         let (h, m, s, t) = split(shown);
         let col = if blink_off { faint } else { ink };
-        let (dw, dh, th) = (DIGIT_W, DIGIT_H, 6);
+        let (dw, dh) = (DIGIT_W, DIGIT_H);
+        let has_atlas = assets.get(sevenseg::BIG_KEY).is_some();
         let mut x = X0 + 4;
         for (i, d) in [m / 10, m % 10, s / 10, s % 10].into_iter().enumerate() {
-            sevenseg::draw_digit(c, x, DIGIT_Y, dw, dh, th, d as usize, col);
+            if has_atlas {
+                sevenseg::draw_atlas_digit_scaled(c, assets, sevenseg::BIG_KEY, ATLAS_CW, ATLAS_CH, d as usize, x, DIGIT_Y, DIGIT_SCALE, col);
+            } else {
+                sevenseg::draw_digit(c, x, DIGIT_Y, dw, dh, 6, d as usize, col);
+            }
             x += dw + 4;
             if i == 1 {
-                sevenseg::draw_colon(c, x + 2, DIGIT_Y, dh, th, col);
-                x += th + 8;
+                let colon_w = 6;
+                sevenseg::draw_colon(c, x + 2, DIGIT_Y, dh, colon_w, col);
+                x += colon_w + 8;
             }
         }
-        let tx = x + 12;
-        ui::fill_rect(c, Rect::new(tx - 6, DIGIT_Y + dh - 3, 3, 3), col);
-        sevenseg::draw_digit(c, tx, DIGIT_Y + dh - 20, 12, 20, 3, t as usize, col);
+        let tx = x + 8;
+        ui::fill_rect(c, Rect::new(tx - 5, DIGIT_Y + dh - 6, 2, 2), col);
+        fs.draw_text(c, tx, DIGIT_Y + dh - 14, &format!("{t}"), col);
         if h > 0 {
             fs.draw_text(c, tx, DIGIT_Y, &format!("{h}h"), faint);
         }
@@ -456,6 +479,13 @@ mod tests {
         assert_eq!(split(Duration::from_secs(3 * 3600 + 5 * 60 + 9)), (3, 5, 9, 0));
         assert_eq!(format_lap(Duration::from_millis(61_250)), "01:01.2");
         assert_eq!(format_lap(Duration::from_secs(3661)), "1:01:01.0");
+    }
+
+    #[test]
+    fn desk_opens_at_the_cardputer_face() {
+        let a = TimerApp::new();
+        assert_eq!(a.desk_size(), Some((grid::SCREEN_W, grid::SCREEN_H)));
+        assert_eq!(a.sizing(), crate::launcher::app::Sizing::Flexible);
     }
 
     #[test]

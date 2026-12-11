@@ -344,7 +344,7 @@ fn toolbar_pref_path() -> Option<PathBuf> {
 }
 
 pub fn make() -> Box<dyn LauncherApp> {
-    let mock = matches!(std::env::var("HARBOUR_MOCK").as_deref(), Ok("1" | "true" | "yes" | "on"));
+    let mock = crate::system::runtime::force_mock_content();
     let fetcher: Arc<dyn Fetcher> = if mock { Arc::new(fetch::Mock) } else { Arc::new(fetch::Real) };
     let mut b = Browser::new(fetcher, mock);
     if b.persist {
@@ -1034,6 +1034,11 @@ fn byte_at(s: &str, chars: usize) -> usize {
 impl LauncherApp for Browser {
     fn sizing(&self) -> crate::launcher::app::Sizing {
         crate::launcher::app::Sizing::Flexible
+    }
+
+    /// Pages still lay out at 304 px wide; extra height shows more lines without a huge empty right side.
+    fn desk_size(&self) -> Option<(i32, i32)> {
+        Some((crate::grid::SCREEN_W, crate::grid::SCREEN_H + 90))
     }
 
     fn title(&self) -> String {
@@ -1752,6 +1757,11 @@ mod tests {
             assert!(!u.contains(ch), "{ch} left in {u}");
         }
         assert_eq!(normalize("example.com").unwrap(), "https://example.com/");
+    }
+
+    #[test]
+    fn desk_opens_tall_but_cardputer_wide() {
+        assert_eq!(new_browser().desk_size(), Some((crate::grid::SCREEN_W, crate::grid::SCREEN_H + 90)));
     }
 
     #[test]

@@ -43,12 +43,17 @@ pub const LOCK_STYLES: [&str; 4] = ["Wall clock", "World Clock", "ASCII art", "7
 /// Status bar colours (index = `harbour_statusbar`).
 const BAR_STYLES: [&str; 3] = ["Default", "Black", "White"];
 /// Colour themes (index = `harbour_theme` in config.json).
-pub const THEMES: [(&str, &str); 5] = [
+///
+/// Classic Color is a light System 7-inspired multicolour experiment: still the five-tone shell
+/// pipeline (icons stay 3-tone tinted), with teal/lavender mids. A true multi-hue desktop would
+/// need icon layers and more widget roles — leave that for a later pass.
+pub const THEMES: [(&str, &str); 6] = [
     ("Amber", "assets/themes/theme-black.yaml"),
     ("Sky", "assets/themes/theme-paper.yaml"),
     ("Mobile", "assets/themes/theme-mobile.yaml"),
     ("Terminal", "assets/themes/theme-terminal.yaml"),
     ("Platinum", "assets/themes/theme-platinum.yaml"),
+    ("Classic Color", "assets/themes/theme-classic.yaml"),
 ];
 
 /// A grey or black-and-white panel has one theme of its own (name, file): the colour themes are not
@@ -233,7 +238,7 @@ pub fn parse_dpkg_owner(text: &str) -> Option<String> {
 
 /// The package an installed app came from (None when no package owns its file).
 fn owning_package(desktop: &std::path::Path) -> Option<String> {
-    if matches!(std::env::var("HARBOUR_MOCK").as_deref(), Ok("1" | "true" | "yes" | "on")) {
+    if crate::system::runtime::simulate_hardware() {
         return desktop.file_stem().map(|s| s.to_string_lossy().to_lowercase());
     }
     let out = std::process::Command::new("dpkg-query").arg("-S").arg(desktop).stderr(std::process::Stdio::null()).output().ok()?;
@@ -2554,12 +2559,12 @@ mod tests {
         s.cursor = 0;
         assert_eq!(s.rows()[0].val, Val::Text("Amber".into()), "Amber is the default");
         assert_eq!(press(&mut s, Keycode::Left), Event::None, "already the first theme");
-        for want in ["Sky", "Mobile", "Terminal", "Platinum"] {
+        for want in ["Sky", "Mobile", "Terminal", "Platinum", "Classic Color"] {
             assert_eq!(press(&mut s, Keycode::Right), Event::ThemeChanged);
             assert_eq!(s.rows()[0].val, Val::Text(want.into()));
         }
         assert_eq!(press(&mut s, Keycode::Right), Event::None, "already the last theme");
-        assert_eq!(Config::load(dir.join("config.json")).get_int("harbour_theme", 0), 4);
+        assert_eq!(Config::load(dir.join("config.json")).get_int("harbour_theme", 0), 5);
         assert_eq!(press(&mut s, Keycode::Left), Event::ThemeChanged);
     }
 
@@ -2589,7 +2594,7 @@ mod tests {
         assert_eq!(Config::load(dir.join("config.json")).get_int("harbour_theme_invert", 0), 1);
         assert_eq!(theme_path(1, true), "assets/themes/theme-paper-invert.yaml");
         assert_eq!(theme_path(1, false), "assets/themes/theme-paper.yaml");
-        assert_eq!(theme_path(99, false), "assets/themes/theme-platinum.yaml", "clamped");
+        assert_eq!(theme_path(99, false), "assets/themes/theme-classic.yaml", "clamped");
     }
 
     #[test]
@@ -3148,7 +3153,9 @@ mod tests {
         // Left / right still step the value while it is closed.
         assert_eq!(press(&mut s, Keycode::Right), Event::ThemeChanged);
         assert_eq!(press(&mut s, Keycode::Right), Event::ThemeChanged);
-        assert_eq!(press(&mut s, Keycode::Right), Event::None, "Platinum is the last theme");
+        assert_eq!(press(&mut s, Keycode::Right), Event::ThemeChanged);
+        assert_eq!(press(&mut s, Keycode::Right), Event::None, "Classic Color is the last theme");
+        assert_eq!(press(&mut s, Keycode::Left), Event::ThemeChanged);
         assert_eq!(press(&mut s, Keycode::Left), Event::ThemeChanged);
         assert_eq!(press(&mut s, Keycode::Left), Event::ThemeChanged);
         assert_eq!(s.cfg_int("harbour_theme", 0), 2);

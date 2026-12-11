@@ -116,12 +116,13 @@ fn real_is_usb(card: u32) -> bool {
 }
 
 fn mock_devices() -> Vec<Device> {
+    // Shown as a usable demo input on desktop / HARBOUR_MOCK.
     if std::env::var_os("HARBOUR_MOCK_NODEV").is_some() {
         return Vec::new();
     }
     vec![
-        Device { card: 1, id: "ES8389Audio".into(), name: "ES8389-Audio".into(), dev: 0, usb: false },
-        Device { card: 2, id: "Headset".into(), name: "USB Headset Mic".into(), dev: 0, usb: true },
+        Device { card: 1, id: "DemoMic".into(), name: "Demo microphone".into(), dev: 0, usb: false },
+        Device { card: 2, id: "DemoHeadset".into(), name: "Demo USB mic".into(), dev: 0, usb: true },
     ]
 }
 
@@ -815,7 +816,7 @@ pub struct Recorder {
 }
 
 pub fn make() -> Box<dyn LauncherApp> {
-    let mock = matches!(std::env::var("HARBOUR_MOCK").as_deref(), Ok("1" | "true" | "yes" | "on"));
+    let mock = crate::system::runtime::simulate_hardware();
     let dir = if mock {
         std::env::temp_dir().join("harbour-mock-recordings")
     } else {
@@ -1211,6 +1212,15 @@ impl Drop for Recorder {
 }
 
 impl LauncherApp for Recorder {
+    fn sizing(&self) -> crate::launcher::app::Sizing {
+        crate::launcher::app::Sizing::Flexible
+    }
+
+    /// Waveform and meters are fixed to the Cardputer face; open compact on a desk.
+    fn desk_size(&self) -> Option<(i32, i32)> {
+        Some((crate::grid::SCREEN_W, crate::grid::SCREEN_H))
+    }
+
     fn help(&self) -> Vec<(String, String)> {
         let k = |a: &str, b: &str| (a.to_string(), b.to_string());
         let mut v = vec![k("Tab / Shift+Tab", "Next / previous tab"), k("1 / 2", "Record / Files")];
@@ -1797,6 +1807,12 @@ card 3: Scarlett [Scarlett 2i2 USB], device 0: USB Audio [USB Audio]\n";
     }
 
     #[test]
+    fn desk_opens_on_the_cardputer_face() {
+        use crate::launcher::app::LauncherApp;
+        assert_eq!(Recorder::new_for_test().desk_size(), Some((crate::grid::SCREEN_W, crate::grid::SCREEN_H)));
+    }
+
+    #[test]
     fn empty_or_garbage_listing_has_no_devices() {
         assert!(parse_arecord_l("arecord: device_list:274: no soundcards found...\n", &|_| false).is_empty());
         assert!(parse_arecord_l("", &|_| false).is_empty());
@@ -2023,7 +2039,7 @@ card 3: Scarlett [Scarlett 2i2 USB], device 0: USB Audio [USB Audio]\n";
     fn app_can_be_made_in_mock_mode() {
         let r = Recorder::new_for_test();
         assert_eq!(r.devices.len(), 2);
-        assert_eq!(r.current().map(|d| d.id.as_str()), Some("ES8389Audio"));
+        assert_eq!(r.current().map(|d| d.id.as_str()), Some("DemoMic"));
     }
 
     impl Recorder {

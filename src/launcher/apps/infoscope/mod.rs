@@ -234,7 +234,7 @@ pub struct Infoscope {
 }
 
 pub fn make() -> Box<dyn LauncherApp> {
-    let mock = matches!(std::env::var("HARBOUR_MOCK").as_deref(), Ok("1" | "true" | "yes" | "on"));
+    let mock = crate::system::runtime::force_mock_content();
     let store = if mock { Store { dir: None } } else { Store::home() };
     let root = std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_dir());
     let mut app = Infoscope::new(store, root, mock);

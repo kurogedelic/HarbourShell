@@ -377,9 +377,9 @@ fn kv(c: &mut Canvas, ctx: &Ctx, p: &Pal, x: i32, w: i32, row_y: i32, key: &str,
 
 /// A header band: zebra tone, a rule, left and right text.
 fn band(c: &mut Canvas, ctx: &Ctx, p: &Pal, y: i32, left: &str, right: &str) {
-    let r = Rect::new(0, y, grid::SCREEN_W as u32, ROW as u32);
+    let r = Rect::new(0, y, grid::sw() as u32, ROW as u32);
     ui::fill_rect(c, r, p.alt);
-    ui::line(c, 0, y + ROW - 1, grid::SCREEN_W - 1, y + ROW - 1, p.ink);
+    ui::line(c, 0, y + ROW - 1, grid::sw() - 1, y + ROW - 1, p.ink);
     text_l(c, ctx, X0, y, left, p.ink);
     text_r(c, ctx, RIGHT, y, right, p.ink);
 }
@@ -510,7 +510,7 @@ impl Monitor {
     fn draw_cpu(&self, c: &mut Canvas, ctx: &Ctx, p: &Pal) {
         let t = &self.cur;
         let y0 = BODY_Y;
-        ui::fill_rect(c, Rect::new(0, y0, grid::SCREEN_W as u32, ROW as u32), p.alt);
+        ui::fill_rect(c, Rect::new(0, y0, grid::sw() as u32, ROW as u32), p.alt);
         let load = format!("{:.2}  {:.2}  {:.2}", t.load[0], t.load[1], t.load[2]);
         text_l(c, ctx, X0, y0, "Load", p.faint);
         text_l(c, ctx, X0 + 36, y0, &load, p.ink);
@@ -520,7 +520,7 @@ impl Monitor {
             _ => "- MHz".into(),
         };
         text_r(c, ctx, RIGHT, y0, &freq, p.ink);
-        rule(c, 0, y0, grid::SCREEN_W, p.ink);
+        rule(c, 0, y0, grid::sw(), p.ink);
 
         // The four cores two to a row: name, meter, percentage.
         let cw = (RIGHT - X0 - grid::GUTTER * 2) / 2;
@@ -683,6 +683,15 @@ impl LauncherApp for Monitor {
         false
     }
 
+    fn sizing(&self) -> crate::launcher::app::Sizing {
+        crate::launcher::app::Sizing::Flexible
+    }
+
+    /// Cards and graphs are still Cardputer-layout; keep the first window on that face.
+    fn desk_size(&self) -> Option<(i32, i32)> {
+        Some((crate::grid::SCREEN_W, crate::grid::SCREEN_H))
+    }
+
     fn help(&self) -> Vec<(String, String)> {
         let k = |a: &str, b: &str| (a.to_string(), b.to_string());
         let mut v = vec![
@@ -803,7 +812,7 @@ impl LauncherApp for Monitor {
         }
         if self.paused {
             // Over the right end of the last row, ending on y 168.
-            let r = Rect::new(grid::SCREEN_W - 56 - grid::MARGIN, BOTTOM + 1 - ROW, 56, ROW as u32);
+            let r = Rect::new(grid::sw() - 56 - grid::MARGIN, BOTTOM + 1 - ROW, 56, ROW as u32);
             ui::fill_rect(c, r, p.ink);
             let t = i18n::tr("Paused");
             let w = ctx.fs.measure_text(t);
@@ -829,6 +838,12 @@ mod tests {
         assert!((r.avg().unwrap() - 3.0).abs() < 1e-6);
         r.clear();
         assert_eq!(r.len(), 0);
+    }
+
+    #[test]
+    fn desk_opens_on_the_cardputer_face() {
+        use crate::launcher::app::LauncherApp;
+        assert_eq!(Monitor::new().desk_size(), Some((crate::grid::SCREEN_W, crate::grid::SCREEN_H)));
     }
 
     #[test]
