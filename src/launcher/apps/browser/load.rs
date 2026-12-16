@@ -14,7 +14,7 @@ pub enum Loaded {
     Image(String, Vec<u8>),
 }
 
-pub const WIDTH: i32 = 304;
+pub const WIDTH: i32 = 292;
 
 pub fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")

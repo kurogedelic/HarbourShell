@@ -49,6 +49,9 @@ pub struct StatusView {
     /// Only the anchor and the context name: a window's title strip on a desk (the desk's own strip
     /// shows the status).
     pub bare: bool,
+    /// A desk's strip, Mac style: the headings of the app's menus (File, Edit...) after its name.
+    /// Empty = just the name (which opens the one menu).
+    pub menus: Vec<String>,
 }
 
 /// Windows fill the screen below the menu bar, inset 2 px on the left, right and
@@ -267,21 +270,13 @@ pub fn status_icon(c: &mut Canvas, assets: &mut AssetStore, icon: Icon, frame: i
     let _ = assets.blit_tinted_src(c, "statusbar/atlas_fg", src, dst, fg);
 }
 
-/// The anchor mark. Its ring and the top of the stem sit one pixel higher than the 12 px picture
-/// says (the strip has 2 px above it and 1 below): the picture is drawn in two parts with the
-/// stem stretched by one pixel between them.
+/// The anchor mark, drawn exactly as the 12 px picture is.
 fn draw_anchor(c: &mut Canvas, assets: &mut AssetStore, x: i32, y: i32, fg: crate::gfx::Color, tint: crate::gfx::Color) {
-    const SPLIT: i32 = 5; // picture rows 0..5 are the ring and stem, the cross bar is row 5
     let s = statusbar::SIZE;
-    let top = Icon::Anchor as i32 * s;
-    for (sy, rows, dy) in [(top, SPLIT, y - 1), (top + SPLIT, s - SPLIT, y + SPLIT)] {
-        let src = Rect::new(0, sy, s as u32, rows as u32);
-        let dst = Rect::new(x, dy, s as u32, rows as u32);
-        let _ = assets.blit_tinted_src(c, "statusbar/atlas_tint", src, dst, tint);
-        let _ = assets.blit_tinted_src(c, "statusbar/atlas_fg", src, dst, fg);
-    }
-    // The stem pixels in the stretched row (columns 5 and 6 of the picture).
-    ui::fill_rect(c, Rect::new(x + 5, y + SPLIT - 1, 2, 1), fg);
+    let src = Rect::new(0, Icon::Anchor as i32 * s, s as u32, s as u32);
+    let dst = Rect::new(x, y, s as u32, s as u32);
+    let _ = assets.blit_tinted_src(c, "statusbar/atlas_tint", src, dst, tint);
+    let _ = assets.blit_tinted_src(c, "statusbar/atlas_fg", src, dst, fg);
 }
 
 /// Wi-Fi: frame 0 = radio off, then no signal / 1 / 2 / 3 bars from the signal strength (0..=100).
@@ -394,9 +389,39 @@ pub fn draw_menu_bar(c: &mut Canvas, assets: &mut AssetStore, fs: &FontSystem, t
 
     if !context.is_empty() {
         let max = (right - x).max(8);
+        let max = if st.menus.is_empty() { max } else { max.min(MENU_TITLE_W) };
         let text = fit_display_text(fs, context, max);
         fs.draw_display_text(c, x, 1, &text, ink);
     }
+    for (label, (x0, _)) in st.menus.iter().zip(menu_heading_spans(fs, context, &st.menus)) {
+        if x0 + 8 < right {
+            fs.draw_text(c, x0 + 6, 1, &crate::launcher::i18n::tr_s(label), ink);
+        }
+    }
+}
+
+/// The app name's widest share of a strip that also holds menu headings.
+const MENU_TITLE_W: i32 = 120;
+
+/// The app name's place in the strip when it opens a menu of its own (x from, to exclusive).
+pub fn menu_title_span(fs: &FontSystem, context: &str) -> (i32, i32) {
+    let w = fs.measure_display_text(&fit_display_text(fs, context, MENU_TITLE_W));
+    (18, 22 + w + 6)
+}
+
+/// Where the headings of `menus` sit after the app name (x from, to exclusive), as
+/// [`draw_menu_bar`] draws them: the text with 6 px either side.
+pub fn menu_heading_spans(fs: &FontSystem, context: &str, menus: &[String]) -> Vec<(i32, i32)> {
+    let mut x = menu_title_span(fs, context).1;
+    menus
+        .iter()
+        .map(|m| {
+            let w = fs.measure_text(&crate::launcher::i18n::tr_s(m)) + 12;
+            let span = (x, x + w);
+            x += w;
+            span
+        })
+        .collect()
 }
 
 /// The things at the right of the menu strip that open a menu when clicked.
@@ -464,6 +489,10 @@ pub fn draw_slider(c: &mut Canvas, r: Rect, value: u32, fg: crate::gfx::Color, b
 
 /// Mouse pointer: an arrow with an ink fill and a paper outline (visible on any theme).
 pub fn draw_cursor(c: &mut Canvas, tm: &ThemeManager, x: i32, y: i32) {
+    // The atlas's arrow (assets/atlas/cursors-table-16-16.png) wins; the pixel art is the fallback.
+    if crate::cursors::draw(c, crate::cursors::Kind::Arrow, x, y) {
+        return;
+    }
     for (row, line) in CURSOR_ART.iter().enumerate() {
         for (col, ch) in line.bytes().enumerate() {
             let color = match ch {

@@ -47,9 +47,14 @@ pub fn with_surface<R>(size: (i32, i32), f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// The scroll bar's width: one cell of the 16 px grid on every surface, its end boxes 16 x 16 squares.
+pub fn scroll_w() -> i32 {
+    SCROLL_W
+}
+
 /// [`SCROLL_X`] for the current surface.
 pub fn scroll_x() -> i32 {
-    sw() - MARGIN - SCROLL_W
+    sw() - MARGIN - scroll_w()
 }
 
 /// [`APP_FRAME_BOTTOM`] for the current surface.
@@ -68,7 +73,7 @@ pub const CONTENT_H: i32 = CONTENT_ROWS * ROW_H;
 pub const CONTENT_BOTTOM: i32 = CONTENT_Y + CONTENT_H;
 
 /// Distance from content to the screen edge, and between neighbouring controls.
-pub const MARGIN: i32 = 4;
+pub const MARGIN: i32 = 0;
 pub const GUTTER: i32 = 4;
 /// Windows keep this gap to the screen edges and the menu strip: 1 px, so the window is 318 px wide.
 pub const WINDOW_INSET: i32 = 1;
@@ -83,8 +88,8 @@ pub const BTN_H_SM: i32 = 16;
 pub const ICON: i32 = 24;
 pub const CELL_W: i32 = 76;
 pub const CELL_H: i32 = 48;
-/// Scroll bars live in a 4 px column at the right edge of the content.
-pub const SCROLL_W: i32 = 4;
+/// Scroll bars live in a 4 px column at the right edge of the 320 x 170 screen (see [`scroll_w`]).
+pub const SCROLL_W: i32 = 16;
 pub const SCROLL_X: i32 = SCREEN_W - MARGIN - SCROLL_W;
 
 /// Round to the nearest multiple of [`UNIT`].
@@ -248,11 +253,11 @@ mod tests {
 
     #[test]
     fn the_home_grid_is_whole_cells_and_leftover_space_stays_empty() {
-        // 4 columns of CELL_W from the margin, a gutter, then the scroll bar column.
-        assert_eq!(MARGIN + 4 * CELL_W + GUTTER, SCROLL_X, "four cells, a gutter, then the scroll bar");
+        // 4 columns of CELL_W from the margin (the gap between two tiles is inside the cell), then the scroll bar column.
+        assert_eq!(MARGIN + 4 * CELL_W, SCROLL_X, "four cells, then the scroll bar");
         assert_eq!(SCROLL_X + SCROLL_W + MARGIN, SCREEN_W);
         // Three rows of CELL_H (tile = cell minus a gutter) end exactly on the last content row.
-        assert_eq!(CONTENT_Y + MARGIN + 3 * CELL_H - GUTTER, CONTENT_BOTTOM);
+        assert_eq!(CONTENT_Y + MARGIN + 3 * CELL_H, CONTENT_BOTTOM);
     }
 
     #[test]

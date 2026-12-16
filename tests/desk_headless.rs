@@ -22,10 +22,21 @@ fn run(name: &str, size: &str, script: &str) -> Vec<(String, Vec<u8>)> {
 
 /// [`run`] with Home folders (`folders.json` text).
 fn run_with(name: &str, size: &str, script: &str, folders: Option<&str>) -> Vec<(String, Vec<u8>)> {
+    run_seeded(name, size, script, folders, &|_| {})
+}
+
+/// [`run_with`] after `seed` has filled the scratch folder (its `desktop/` is the desk folder).
+fn run_seeded(name: &str, size: &str, script: &str, folders: Option<&str>, seed: &dyn Fn(&std::path::Path)) -> Vec<(String, Vec<u8>)> {
+    run_checked(name, size, script, folders, seed, &|_| {})
+}
+
+/// [`run_seeded`] that also lets `check` look at the scratch folder when the script is done.
+fn run_checked(name: &str, size: &str, script: &str, folders: Option<&str>, seed: &dyn Fn(&std::path::Path), check: &dyn Fn(&std::path::Path)) -> Vec<(String, Vec<u8>)> {
     let d = scratch(name);
     if let Some(f) = folders {
         std::fs::write(d.join("folders.json"), f).unwrap();
     }
+    seed(&d);
     let out = Command::new(env!("CARGO_BIN_EXE_harbour-shell"))
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .env_remove("HARBOUR_ROOT")
@@ -36,6 +47,7 @@ fn run_with(name: &str, size: &str, script: &str, folders: Option<&str>) -> Vec<
         .env("HARBOUR_NO_EVDEV", "1")
         .env("HARBOUR_CONFIG", d.join("config.json"))
         .env("HARBOUR_DATA", d.join("data"))
+        .env("HARBOUR_DESKTOP", d.join("desktop"))
         .env("HARBOUR_AGENT_DIR", d.join("agent"))
         .env("HARBOUR_IME_DIR", d.join("ime"))
         .env("HARBOUR_SHOT_DIR", d.join("shots"))
@@ -45,6 +57,9 @@ fn run_with(name: &str, size: &str, script: &str, folders: Option<&str>) -> Vec<
         .expect("run harbour-shell");
     let err = String::from_utf8_lossy(&out.stderr);
     let report: Vec<&str> = err.lines().filter(|l| l.starts_with("script:") || l.starts_with("state:")).collect();
+    if out.status.success() {
+        check(&d);
+    }
     let shots = std::fs::read_dir(d.join("shots"))
         .map(|it| it.flatten().map(|e| (e.file_name().to_string_lossy().to_string(), std::fs::read(e.path()).unwrap_or_default())).collect())
         .unwrap_or_default();
@@ -135,5 +150,88 @@ fn a_window_behind_closes_from_its_own_close_box() {
         "wait:200,goto:files,Return,wait:900,click:300:470,wait:100,\
          goto:calendar,Return,wait:900,expect:screen=calendar&windows=2,\
          click:22:33,wait:900,expect:screen=calendar&windows=1",
+    );
+}
+
+#[test]
+fn files_of_the_desk_folder_stand_on_the_desk_and_open() {
+    // The desk folder's files and folders are tiles after the apps. A text file opens in the Text
+    // Editor, a folder in Files; both in a window.
+    run_seeded(
+        "desk-files",
+        "800x480",
+        "wait:1500,goto:memo.txt,Return,wait:900,expect:screen=editor&windows=1,\
+         hold:Escape:1100,wait:900,expect:screen=home&windows=0,\
+         goto:Stuff,Return,wait:900,expect:screen=files&windows=1",
+        None,
+        &|d| {
+            std::fs::create_dir_all(d.join("desktop").join("Stuff")).unwrap();
+            std::fs::write(d.join("desktop").join("memo.txt"), "hello").unwrap();
+        },
+    );
+}
+
+#[test]
+fn a_right_click_opens_a_menu_at_the_pointer_even_where_a_window_has_no_context_menu() {
+    // Settings and the Calculator have no context menu of their own: on the desk the window's menu
+    // opens where the pointer is (not from the strip); on empty desk and on an icon the Home menu does.
+    run(
+        "rclick-menu",
+        "800x480",
+        "wait:200,goto:settings,Return,wait:900,rclick:200:200,wait:200,expect:screen=settings&menu=1&menu_at=200x200,\
+         Escape,wait:200,click:300:440,wait:200,\
+         goto:calculator,Return,wait:900,rclick:100:100,wait:200,expect:screen=calculator&menu=1&menu_at=100x100,\
+         Escape,wait:200,click:300:440,wait:200,rclick:300:440,wait:200,expect:screen=home&menu=1&menu_at=300x440",
+    );
+}
+
+#[test]
+fn several_tiles_are_marked_with_ctrl_clicks_a_band_and_select_all() {
+    // The first column of icons stands at the right edge: x ~ 733..797, rows from y 24.
+    run(
+        "multi-select",
+        "800x480",
+        "wait:300,expect:sel=1,\
+         click:765:50,cclick:765:106,expect:sel=2,\
+         cclick:765:106,expect:sel=1,\
+         click:300:440,wait:100,expect:sel=1,\
+         drag:470:30:750:40,wait:200,expect:sel=4,\
+         click:300:440,wait:100,expect:sel=1,\
+         ctrl+a,wait:100,expect:sel=26,\
+         Escape,wait:100,expect:sel=1",
+    );
+}
+
+#[test]
+fn a_file_dragged_onto_a_folder_of_the_desk_folder_moves_into_it() {
+    // 26 apps fill the columns of 8 from the right edge: the folder "Box" is the 27th tile (column 3,
+    // row 2: x 492..564, y 128..172) and "a.txt" the 28th (row 3: y 180..224).
+    run_checked(
+        "drop-into-folder",
+        "800x480",
+        "wait:1500,drag:520:200:520:150,wait:600,expect:screen=home",
+        None,
+        &|d| {
+            std::fs::create_dir_all(d.join("desktop").join("Box")).unwrap();
+            std::fs::write(d.join("desktop").join("a.txt"), "hello").unwrap();
+        },
+        &|d| {
+            assert!(d.join("desktop/Box/a.txt").is_file(), "the file moved into the folder");
+            assert!(!d.join("desktop/a.txt").exists(), "and is no longer on the desk");
+        },
+    );
+}
+
+
+#[test]
+fn on_a_desk_the_app_name_opens_its_own_menu_and_the_app_s_entries_are_headings() {
+    // Files in front. The strip: anchor (x 0..20), the app name at x 22.., then File / Edit / ... headings.
+    // The name opens the standard menu (Help, Settings, Quit) under itself; a heading further right
+    // opens the app's own entries; Esc closes either.
+    run(
+        "mac-menus",
+        "800x480",
+        "wait:200,goto:files,Return,wait:900,click:30:8,wait:100,expect:menu=1&menu_at=18x16,Escape,wait:100,expect:menu=0,\
+         click:100:8,wait:100,expect:menu=1,Escape,wait:100,expect:menu=0&screen=files",
     );
 }

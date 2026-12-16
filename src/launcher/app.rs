@@ -130,6 +130,12 @@ pub trait LauncherApp {
         false
     }
 
+    /// True when the app keeps the bottom-right 16 x 16 cell of its window free (its scroll bar stops
+    /// above it): the desk draws the resize grip there as a solid box. Otherwise the grip is a ghost.
+    fn resize_cell(&self) -> bool {
+        false
+    }
+
     /// How the app's window may be sized on a desk (a screen bigger than 320 x 170). On the
     /// Cardputer Zero every app is full screen and this is not asked.
     fn sizing(&self) -> Sizing {

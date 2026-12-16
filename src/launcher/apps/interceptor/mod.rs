@@ -944,7 +944,7 @@ fn contains_pt(r: Rect, x: i32, y: i32) -> bool {
 
 /// 1 px under the tab strip's full-width rule, so the bar never touches it.
 fn body_scrollbar_rect() -> Rect {
-    Rect::new(grid::scroll_x(), BODY_Y + 1, grid::SCROLL_W as u32, (body_end() - BODY_Y - 1) as u32)
+    Rect::new(grid::scroll_x(), BODY_Y + 1, grid::scroll_w() as u32, (body_end() - BODY_Y - 1) as u32)
 }
 
 /// `active` is the tab position (not the page id).
@@ -3370,9 +3370,7 @@ fn nice_ceil(v: f32) -> f32 {
 }
 
 impl LauncherApp for Interceptor {
-    fn sizing(&self) -> crate::launcher::app::Sizing {
-        crate::launcher::app::Sizing::Flexible
-    }
+    // Laid out for the Cardputer's 320 x 170: a window keeps that size (the default, Fixed).
 
     /// Tab switches tabs, so a double Tab here is not the Agent (Alt+Tab is).
     fn wants_tab(&self) -> bool {
@@ -5194,7 +5192,7 @@ mod tests {
                     if y < last && (y - 36) % 16 == 15 {
                         continue;
                     }
-                    let col = |y: usize| at(5, y);
+                    let col = |y: usize| at(1, y);
                     if y == last || col(y) != col(start) {
                         assert!(col(start) != (255, 0, 255), "{who}: unpainted band at y={start}");
                         assert_eq!((start - 36) % 16, 0, "{who}: band starts at y={start}");
@@ -5297,23 +5295,24 @@ mod mouse_tests {
     fn layout_follows_the_surface() {
         grid::with_surface((320, 170), || {
             // One row less than before the footer of keys (hints.rs), which takes y 153..169.
-            assert_eq!((body_rows(), body_h(), body_end(), list_w(), extra_w()), (7, 112, 153, 304, 0));
-            assert_eq!(body_scrollbar_rect(), Rect::new(312, 37, 4, 116));
-            assert_eq!(dev_tree_rect(), Rect::new(4, 36, 304, 112));
-            assert_eq!(eth_graph_rect(), Rect::new(162, 52, 144, 93));
-            assert_eq!(eth_slots(eth_graph_rect()), 72);
+            assert_eq!((body_rows(), body_h(), body_end(), list_w(), extra_w()), (7, 112, 153, 300, 0));
+            assert_eq!(body_scrollbar_rect(), Rect::new(304, 37, 16, 116));
+            assert_eq!(dev_tree_rect(), Rect::new(0, 36, 300, 112));
+            assert_eq!(eth_graph_rect(), Rect::new(158, 52, 140, 93));
+            assert_eq!(eth_slots(eth_graph_rect()), 70);
             assert_eq!(ble_vis(), 3);
         });
         grid::with_surface((800, 480), || {
             // Same pitch, more rows; the frame line stays clear of the last one.
             assert_eq!(body_rows(), 26);
             assert!(BODY_Y + body_h() < body_end() - 1);
-            assert_eq!((list_w(), extra_w()), (784, 480));
+            // 5 px less than with the 4 px bar of the small screen: a bigger surface has a 9 px bar.
+            assert_eq!((list_w(), extra_w()), (780, 480));
             let sb = body_scrollbar_rect();
             assert_eq!((sb.x(), sb.bottom()), (grid::scroll_x(), body_end()));
             let g = eth_graph_rect();
             assert_eq!((g.right(), g.y(), g.bottom()), (LIST_X + list_w() - 2, BODY_Y + ROW, BODY_Y + body_h() - 3));
-            assert_eq!(eth_slots(g), 312);
+            assert_eq!(eth_slots(g), 310, "the graph is narrower for the 16 px bar (it takes a share of the list)");
             assert_eq!(ble_vis(), 12);
         });
     }
@@ -5379,7 +5378,7 @@ mod mouse_tests {
                 (t.rows.len(), body_rows() as usize)
             };
             assert!(total > vis);
-            a.pointer(down(sb.x() + 1, sb.y() + sb.height() as i32 - 6, 1), ctx);
+            a.pointer(down(sb.x() + 1, sb.y() + sb.height() as i32 - 20, 1), ctx);
             assert_eq!(a.dev.as_ref().unwrap().tree.scroll, vis.min(total - vis));
             a.pointer(PointerEvent::Up { x: 0, y: 0, button: 0 }, ctx);
             let thumb = a.dev.as_ref().unwrap().tree.scrollbar(sb).thumb();

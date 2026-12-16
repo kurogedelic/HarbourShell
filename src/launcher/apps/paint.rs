@@ -57,7 +57,7 @@ const VY: i32 = grid::BAR_H + 2;
 
 /// Left edge of the vertical scroll bar: 1 px in from the surface's right edge.
 fn vbar_x() -> i32 {
-    grid::sw() - 1 - grid::SCROLL_W
+    grid::sw() - 1 - grid::scroll_w()
 }
 
 /// Width of the visible sheet: up to 2 px of gap and the frame before the vertical bar
@@ -916,16 +916,15 @@ impl Paint {
     }
 
     fn vbar(&self) -> ScrollBar {
-        ScrollBar::new(Rect::new(vbar_x(), VY, grid::SCROLL_W as u32, vh() as u32), self.bm.h, (vh() / self.zoom) as usize, self.sy as usize)
+        ScrollBar::new(Rect::new(vbar_x(), VY, grid::scroll_w() as u32, vh() as u32), self.bm.h, (vh() / self.zoom) as usize, self.sy as usize)
     }
 
     fn hbar_rect() -> Rect {
-        Rect::new(VX, grid::frame_bottom() - 4, vw() as u32, 4)
+        Rect::new(VX, grid::frame_bottom() - grid::scroll_w(), vw() as u32, grid::scroll_w() as u32)
     }
 
-    fn hbar_set(&mut self, x: i32) {
-        let (mx, _) = self.max_scroll();
-        self.sx = ((x - VX) * mx / vw().max(1)).clamp(0, mx);
+    fn hbar(&self) -> widgets::HScrollBar {
+        widgets::HScrollBar::new(Self::hbar_rect(), self.bm.w, (vw() / self.zoom) as usize, self.sx as usize)
     }
 
     // ------------------------------------------------------------------ keyboard cursor
@@ -1083,6 +1082,10 @@ impl LauncherApp for Paint {
         crate::launcher::app::Sizing::Flexible
     }
 
+    fn resize_cell(&self) -> bool {
+        true
+    }
+
     fn describe(&self) -> String {
         format!(
             "Paint: {} tool, pattern {}, {} x {} sheet, zoom {}x, {}{}",
@@ -1216,9 +1219,10 @@ impl LauncherApp for Paint {
                     self.sy = off as i32;
                     self.sbar = drag.then_some(());
                     self.clamp_scroll();
-                } else if contains(Self::hbar_rect(), x, y) {
-                    self.hbar = true;
-                    self.hbar_set(x);
+                } else if let Some((off, drag)) = self.hbar().press(x, y) {
+                    self.sx = off as i32;
+                    self.hbar = drag;
+                    self.clamp_scroll();
                 } else if contains(self.shown(), x, y) {
                     let p = self.to_sheet(x, y);
                     self.cursor = p;
@@ -1231,7 +1235,8 @@ impl LauncherApp for Paint {
                     self.sy = off as i32;
                     self.clamp_scroll();
                 } else if self.hbar {
-                    self.hbar_set(x);
+                    self.sx = self.hbar().offset_for_x(x) as i32;
+                    self.clamp_scroll();
                 } else if self.stroke == Some(Stroke::Pan) {
                     self.sx -= dx / self.zoom;
                     self.sy -= dy / self.zoom;
@@ -1318,16 +1323,7 @@ impl LauncherApp for Paint {
 
         // Scroll bars.
         self.vbar().draw(c, tm, if self.sbar.is_some() { Some(widgets::SbPart::Thumb) } else { None });
-        let hb = Self::hbar_rect();
-        ui::fill_rect(c, hb, tm.get_color("surface_sunken"));
-        c.set_draw_color(ink);
-        let _ = c.draw_rect(hb);
-        let (mx, _) = self.max_scroll();
-        // When the whole width is in view (a big window or a narrow picture) the thumb fills the bar,
-        // as the vertical bar's does.
-        let len = (vw() * (vw() / self.zoom) / self.bm.w as i32).clamp(8, vw());
-        let x = if mx > 0 { VX + (vw() - len) * self.sx / mx } else { VX };
-        ui::fill_rect(c, Rect::new(x, hb.y(), len as u32, 4), ink);
+        self.hbar().draw(c, tm, if self.hbar { Some(widgets::SbPart::Thumb) } else { None });
 
         if self.popup.is_some() {
             self.draw_popup(c, ctx, ink, paper);
@@ -1602,20 +1598,20 @@ mod tests {
         assert_eq!(f.x(), STRIP_W + 1, "1 px right of the strip's rule");
         assert_eq!(hb.y(), f.bottom() + 1, "1 px under the sheet's frame");
         assert_eq!(hb.bottom(), grid::APP_FRAME_BOTTOM, "the bar's last row is y 167, above the framed apps' bottom line");
-        let vb = Rect::new(vbar_x(), VY, grid::SCROLL_W as u32, vh() as u32);
+        let vb = Rect::new(vbar_x(), VY, grid::scroll_w() as u32, vh() as u32);
         assert!(vb.x() >= f.right() + 2 && vb.bottom() <= grid::app_content().bottom(), "clear of the frame and of the horizontal bar");
     }
 
     #[test]
     fn at_320_x_170_the_view_keeps_its_drawn_numbers() {
         grid::with_surface((grid::SCREEN_W, grid::SCREEN_H), || {
-            assert_eq!((vw(), vh(), vbar_x()), (272, 144, 315));
-            assert_eq!(frame_rect(), Rect::new(39, 17, 274, 146));
-            assert_eq!(Paint::hbar_rect(), Rect::new(40, 164, 272, 4));
+            assert_eq!((vw(), vh(), vbar_x()), (260, 132, 303));
+            assert_eq!(frame_rect(), Rect::new(39, 17, 262, 134));
+            assert_eq!(Paint::hbar_rect(), Rect::new(40, 152, 260, 16));
             assert_eq!(SWATCH_H, 22);
             let p = Paint::new(std::env::temp_dir());
-            assert_eq!(p.max_scroll(), (512 - 272, 342 - 144));
-            assert_eq!(p.shown(), Rect::new(VX, VY, 272, 144), "the default sheet covers the whole view");
+            assert_eq!(p.max_scroll(), (512 - 260, 342 - 132));
+            assert_eq!(p.shown(), Rect::new(VX, VY, 260, 132), "the default sheet covers the whole view");
         });
     }
 
@@ -1624,16 +1620,16 @@ mod tests {
         let small = grid::with_surface((grid::SCREEN_W, grid::SCREEN_H), || (tool_cell(11), pattern_cell(), fill_cell()));
         grid::with_surface((640, 340), || {
             assert_eq!((tool_cell(11), pattern_cell(), fill_cell()), small, "the cells keep their size and place");
-            assert_eq!((vw(), vh()), (640 - 48, 340 - 26));
+            assert_eq!((vw(), vh()), (640 - 44 - grid::scroll_w(), 340 - 26 - 12));
             let (f, hb) = (frame_rect(), Paint::hbar_rect());
             assert_eq!(hb.y(), f.bottom() + 1);
             assert_eq!(hb.bottom(), grid::frame_bottom());
-            assert!(vbar_x() >= f.right() + 2 && vbar_x() + grid::SCROLL_W < grid::sw());
+            assert!(vbar_x() >= f.right() + 2 && vbar_x() + grid::scroll_w() < grid::sw());
             // 592 px is wider than the 512 px sheet: no sideways scrolling, and the view only takes
             // presses where the sheet is.
             let p = Paint::new(std::env::temp_dir());
-            assert_eq!(p.max_scroll(), (0, 342 - 314));
-            assert_eq!(p.shown(), Rect::new(VX, VY, 512, 314));
+            assert_eq!(p.max_scroll(), (0, 342 - 302));
+            assert_eq!(p.shown(), Rect::new(VX, VY, 512, 302));
         });
         // Big enough for the whole sheet: nothing scrolls, both bars show everything.
         grid::with_surface((800, 480), || {
@@ -1665,7 +1661,8 @@ mod tests {
                 p.cursor = (511, 341);
                 p.kb_move(0, 0);
                 assert_eq!((p.sx, p.sy), (512 - vw() / 2, 342 - vh() / 2));
-                assert_eq!(p.to_sheet(VX + vw() - 1, VY + vh() - 1), (511, 341));
+                // (An odd view width at 2x shows half a column past the sheet's edge.)
+                assert_eq!(p.to_sheet(VX + vw() - 1, VY + vh() - 1), (p.sx + (vw() - 1) / 2, 341));
                 grid::with_surface((1200, 800), || {
                     p.pointer(up(0, 0), ctx);
                     assert_eq!((p.sx, p.sy), (0, 0));

@@ -388,6 +388,8 @@ pub struct SheetApp {
     row: usize,
     scroll_col: usize,
     scroll_row: usize,
+    /// A scroll bar's thumb is being dragged: (vertical, horizontal).
+    drag: (bool, bool),
     edit: Option<LineEdit>,
     dirty: bool,
     path: PathBuf,
@@ -426,21 +428,35 @@ const BODY_Y: i32 = HEAD_Y + grid::ROW_H;
 const ROW_HEAD_W: i32 = 24;
 const CELL_W: i32 = 56;
 const X0: i32 = grid::MARGIN;
+/// Where the sideways bar runs: along the bottom, one grid cell (16 px) tall.
+fn hbar_y() -> i32 {
+    grid_bottom() - grid::scroll_w()
+}
 fn vis_rows() -> usize {
-    ((grid::sh() - grid::WINDOW_INSET - BODY_Y) / grid::ROW_H) as usize
+    ((hbar_y() - BODY_Y) / grid::ROW_H).max(1) as usize
 }
 /// The grid's frame runs down to y 168 (1 px above the screen's last row): the 5 px under the last
 /// whole row continue the grid as the frame's edge (paper, column lines), never an empty band.
 fn grid_bottom() -> i32 {
-    grid::frame_bottom() + 1
+    // In a window (a surface bigger than the device's screen) the bars run to the frame, no gap.
+    if grid::sh() > grid::SCREEN_H as i32 { grid::sh() } else { grid::frame_bottom() + 1 }
+}
+/// The grid's width, row numbers included: it runs right up to the scroll bar.
+fn grid_w() -> i32 {
+    grid::scroll_x() - X0
+}
+/// Width of the visible column `j`: the last one takes what is left over after the whole cells.
+fn col_w(j: usize) -> i32 {
+    let rest = grid_w() - ROW_HEAD_W - vis_cols() as i32 * CELL_W;
+    CELL_W + if j + 1 == vis_cols() { rest } else { 0 }
 }
 fn vis_cols() -> usize {
-    ((grid::scroll_x() + grid::SCROLL_W - grid::MARGIN - X0 - ROW_HEAD_W) / CELL_W) as usize
+    ((grid::scroll_x() - X0 - ROW_HEAD_W) / CELL_W).max(1) as usize
 }
 impl SheetApp {
     pub fn open(path: PathBuf) -> Self {
         let sheet = std::fs::read_to_string(&path).map(|t| Sheet::from_csv(&t)).unwrap_or_default();
-        let mut a = SheetApp { sheet, shown: vec![], col: 0, row: 0, scroll_col: 0, scroll_row: 0, edit: None, dirty: false, path, modal: None, then: Next::Quit };
+        let mut a = SheetApp { sheet, shown: vec![], col: 0, row: 0, scroll_col: 0, scroll_row: 0, drag: (false, false), edit: None, dirty: false, path, modal: None, then: Next::Quit };
         a.refresh();
         a
     }
@@ -624,15 +640,29 @@ impl SheetApp {
         self.modal = Some(d);
     }
 
+    /// The up/down bar beside the grid's rows.
+    fn vbar(&self) -> widgets::ScrollBar {
+        widgets::ScrollBar::new(Rect::new(grid::scroll_x(), grid::BAR_H, grid::scroll_w() as u32, (hbar_y() - grid::BAR_H) as u32), ROWS, vis_rows(), self.scroll_row)
+    }
+
+    /// The sideways bar under the grid (up to the corner cell by the up/down bar).
+    fn hbar(&self) -> widgets::HScrollBar {
+        widgets::HScrollBar::new(Rect::new(X0, hbar_y(), (grid::scroll_x() - X0) as u32, grid::scroll_w() as u32), COLS, vis_cols(), self.scroll_col)
+    }
+
     fn cell_at(&self, x: i32, y: i32) -> Option<(usize, usize)> {
-        let r = Rect::new(X0 + ROW_HEAD_W, BODY_Y, (vis_cols() as i32 * CELL_W) as u32, (vis_rows() as i32 * grid::ROW_H) as u32);
-        contains(r, x, y).then(|| (self.scroll_col + ((x - r.x()) / CELL_W) as usize, self.scroll_row + ((y - BODY_Y) / grid::ROW_H) as usize))
+        let r = Rect::new(X0 + ROW_HEAD_W, BODY_Y, (grid_w() - ROW_HEAD_W) as u32, (vis_rows() as i32 * grid::ROW_H) as u32);
+        contains(r, x, y).then(|| (self.scroll_col + (((x - r.x()) / CELL_W) as usize).min(vis_cols() - 1), self.scroll_row + ((y - BODY_Y) / grid::ROW_H) as usize))
     }
 }
 
 impl LauncherApp for SheetApp {
     fn sizing(&self) -> crate::launcher::app::Sizing {
         crate::launcher::app::Sizing::Flexible
+    }
+
+    fn resize_cell(&self) -> bool {
+        true
     }
 
     fn help(&self) -> Vec<(String, String)> {
@@ -802,7 +832,13 @@ impl LauncherApp for SheetApp {
                 self.scroll_row = if dy > 0 { self.scroll_row.saturating_sub(1) } else { (self.scroll_row + 1).min(ROWS - vis_rows()) };
             }
             PointerEvent::Down { x, y, button: 0, clicks } => {
-                if let Some((c, r)) = self.cell_at(x, y) {
+                if let Some((off, drag)) = self.vbar().press(x, y) {
+                    self.scroll_row = off;
+                    self.drag.0 = drag;
+                } else if let Some((off, drag)) = self.hbar().press(x, y) {
+                    self.scroll_col = off;
+                    self.drag.1 = drag;
+                } else if let Some((c, r)) = self.cell_at(x, y) {
                     self.commit();
                     self.col = c;
                     self.row = r;
@@ -811,6 +847,9 @@ impl LauncherApp for SheetApp {
                     }
                 }
             }
+            PointerEvent::Drag { y, .. } if self.drag.0 => self.scroll_row = self.vbar().offset_for_y(y),
+            PointerEvent::Drag { x, .. } if self.drag.1 => self.scroll_col = self.hbar().offset_for_x(x),
+            PointerEvent::Up { button: 0, .. } => self.drag = (false, false),
             _ => {}
         }
         AppAction::None
@@ -825,11 +864,11 @@ impl LauncherApp for SheetApp {
         let alt = tm.get_color("surface_alt");
         let soft = tm.get_color("accent_soft");
         ui::fill_rect(c, Rect::new(0, grid::BAR_H, grid::sw() as u32, (grid::sh() - grid::BAR_H) as u32), tm.get_color("home_bg"));
-        let right = grid::scroll_x() + grid::SCROLL_W;
+        let right = grid::scroll_x() + grid::scroll_w();
 
         // Input line: reference, then the raw contents (or the edit in progress).
         // As wide as the grid below it (row numbers + the visible columns), so their right edges line up.
-        let bar = Rect::new(X0, BAR_Y, ((ROW_HEAD_W + vis_cols() as i32 * CELL_W) as u32).min((right - X0 - grid::MARGIN) as u32), widgets::FIELD_H as u32);
+        let bar = Rect::new(X0, BAR_Y, (grid_w() as u32).min((right - X0 - grid::MARGIN) as u32), widgets::FIELD_H as u32);
         let name = cell_name(self.col, self.row);
         let field = match &self.edit {
             Some(e) => widgets::Field { text: &e.text, caret: Some(e.caret), ..Default::default() },
@@ -838,7 +877,7 @@ impl LauncherApp for SheetApp {
         widgets::draw_field(c, fs, tm, bar, &widgets::Field { prefix: &name, prefix_w: 32, ..field });
 
         // Column headers and row numbers.
-        let hdr = Rect::new(X0, HEAD_Y, (ROW_HEAD_W + vis_cols() as i32 * CELL_W) as u32, grid::ROW_H as u32);
+        let hdr = Rect::new(X0, HEAD_Y, grid_w() as u32, grid::ROW_H as u32);
         ui::fill_rect(c, hdr, alt);
         for k in 0..vis_cols() {
             let col = self.scroll_col + k;
@@ -846,10 +885,10 @@ impl LauncherApp for SheetApp {
                 break;
             }
             let l = col_name(col).to_string();
-            let x = X0 + ROW_HEAD_W + k as i32 * CELL_W + (CELL_W - fs.measure_text(&l)) / 2;
+            let x = X0 + ROW_HEAD_W + k as i32 * CELL_W + (col_w(k) - fs.measure_text(&l)) / 2;
             fs.draw_text(c, x, HEAD_Y + 1, &l, if col == self.col { ink } else { faint });
         }
-        let body = Rect::new(X0 + ROW_HEAD_W, BODY_Y, (vis_cols() as i32 * CELL_W) as u32, (grid_bottom() - BODY_Y) as u32);
+        let body = Rect::new(X0 + ROW_HEAD_W, BODY_Y, (grid_w() - ROW_HEAD_W) as u32, (hbar_y() - BODY_Y) as u32);
         ui::fill_rect(c, body, paper);
         ui::fill_rect(c, Rect::new(X0, BODY_Y, ROW_HEAD_W as u32, body.height()), alt);
         for k in 0..vis_rows() {
@@ -866,7 +905,7 @@ impl LauncherApp for SheetApp {
                     break;
                 }
                 // The plate sits inside the grid lines (left / bottom pixel row are the rules).
-                let cell = Rect::new(body.x() + j as i32 * CELL_W + 1, y, CELL_W as u32 - 1, grid::ROW_H as u32 - 1);
+                let cell = Rect::new(body.x() + j as i32 * CELL_W + 1, y, col_w(j) as u32 - 1, grid::ROW_H as u32 - 1);
                 let (text, num) = &self.shown[row * COLS + col];
                 let sel = row == self.row && col == self.col;
                 if sel {
@@ -876,7 +915,7 @@ impl LauncherApp for SheetApp {
                     ui::fill_rect(c, cell, soft);
                 }
                 let fg = if sel { widgets::selection(tm).fg } else if text == "#ERR" { faint } else { ink };
-                let t = chrome::fit_text(fs, text, CELL_W - 6);
+                let t = chrome::fit_text(fs, text, col_w(j) - 6);
                 let w = fs.measure_text(&t);
                 let tx = if *num { cell.right() - 3 - w } else { cell.x() + 3 };
                 fs.draw_text(c, tx, y + 1, &t, fg);
@@ -894,6 +933,14 @@ impl LauncherApp for SheetApp {
         ui::fill_rect(c, Rect::new(X0, BODY_Y - 1, hdr.width(), 1), ink);
         ui::fill_rect(c, Rect::new(body.x() - 1, HEAD_Y, 1, full_h), ink);
         ui::draw_rect(c, Rect::new(X0, HEAD_Y, hdr.width(), (grid::ROW_H + body.height() as i32) as u32), ink);
+        // Both scroll bars from the start (the sheet is 99 rows by 8 columns, more than a screen);
+        // the corner where they meet stays paper.
+        let (vb, hb) = (self.vbar(), self.hbar());
+        vb.draw(c, tm, self.drag.0.then_some(widgets::SbPart::Thumb));
+        hb.draw(c, tm, self.drag.1.then_some(widgets::SbPart::Thumb));
+        let corner = Rect::new(grid::scroll_x(), hbar_y(), grid::scroll_w() as u32, grid::scroll_w() as u32);
+        ui::fill_rect(c, corner, paper);
+        ui::draw_rect(c, corner, ink);
         if let Some(d) = &self.modal {
             d.draw(c, fs, tm);
         }

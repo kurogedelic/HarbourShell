@@ -22,6 +22,8 @@ pub enum OpenKind {
     Image,
     Sheet,
     Music,
+    /// A HyperCard stack (a `.hstack` text stack, or a real one: `STAK` at byte 4).
+    Stack,
 }
 
 impl OpenKind {
@@ -32,6 +34,7 @@ impl OpenKind {
             OpenKind::Image => "Images",
             OpenKind::Sheet => "Sheet",
             OpenKind::Music => "Music",
+            OpenKind::Stack => "HarbourStack",
         }
     }
 }
@@ -56,9 +59,18 @@ pub fn open_kind(p: &Path) -> Option<OpenKind> {
         Some(OpenKind::Sheet)
     } else if crate::launcher::apps::music::EXTENSIONS.contains(&e) {
         Some(OpenKind::Music)
+    } else if e == "hstack" || (e.is_empty() && is_hypercard_stack(p)) {
+        Some(OpenKind::Stack)
     } else {
         None
     }
+}
+
+/// A real HyperCard stack has no extension: its first block says `STAK` at byte 4.
+fn is_hypercard_stack(p: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 8];
+    std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head[4..8] == b"STAK"
 }
 
 /// The reason a toast gives when no app opens a file.
@@ -406,6 +418,8 @@ pub enum UserDir {
     Documents,
     Pictures,
     Music,
+    /// The desk's folder: what Home shows beside the apps on a bigger screen.
+    Desktop,
 }
 
 impl UserDir {
@@ -414,6 +428,7 @@ impl UserDir {
             UserDir::Documents => "XDG_DOCUMENTS_DIR",
             UserDir::Pictures => "XDG_PICTURES_DIR",
             UserDir::Music => "XDG_MUSIC_DIR",
+            UserDir::Desktop => "XDG_DESKTOP_DIR",
         }
     }
 
@@ -422,6 +437,7 @@ impl UserDir {
             UserDir::Documents => "Documents",
             UserDir::Pictures => "Pictures",
             UserDir::Music => "Music",
+            UserDir::Desktop => "Desktop",
         }
     }
 }
@@ -507,6 +523,7 @@ pub fn item_info(p: &Path) -> Result<ItemInfo, String> {
             Some(OpenKind::Image) => "Picture",
             Some(OpenKind::Sheet) => "Spreadsheet",
             Some(OpenKind::Music) => "Audio",
+            Some(OpenKind::Stack) => "HyperCard stack",
             None => "File",
         }
     };
@@ -785,6 +802,8 @@ mod tests {
     fn user_dirs_honour_the_xdg_file() {
         let h = Path::new("/home/u");
         assert_eq!(user_dir_from(UserDir::Documents, h, None), h.join("Documents"));
+        assert_eq!(user_dir_from(UserDir::Desktop, h, None), h.join("Desktop"));
+        assert_eq!(user_dir_from(UserDir::Desktop, h, Some("XDG_DESKTOP_DIR=\"$HOME/Schreibtisch\"")), h.join("Schreibtisch"));
         let text = "# comment\nXDG_DOCUMENTS_DIR=\"$HOME/書類\"\nXDG_PICTURES_DIR=\"/data/pics/\"\nXDG_MUSIC_DIR=\"$HOME/\"\n";
         assert_eq!(user_dir_from(UserDir::Documents, h, Some(text)), h.join("書類"));
         assert_eq!(user_dir_from(UserDir::Pictures, h, Some(text)), PathBuf::from("/data/pics/"));

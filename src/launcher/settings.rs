@@ -19,7 +19,7 @@ use crate::gfx::Canvas;
 use crate::chrome;
 use crate::dither::{self, Pattern};
 use crate::launcher::widgets::{self, BtnState, Dropdown, SbPart, ScrollBar};
-use crate::grid::SCROLL_W;
+use crate::grid::scroll_w;
 use crate::font::FontSystem;
 use crate::launcher::agent::{config as agent_config, history as agent_history};
 use crate::launcher::i18n;
@@ -2038,7 +2038,7 @@ fn dialog_buttons(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, base: &Rec
 /// empty scan, what was looked for and a button to look again; otherwise a plain "Nothing here".
 fn draw_empty(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, pane: &Rect, page: &Page, busy: Option<&(String, u32)>, hits: Option<&mut Vec<(Rect, Hit)>>) {
     let w = (pane.width() as i32 - 40).clamp(60, 200);
-    let x = pane.x() + (pane.width() as i32 - SCROLL_W - 2 - w) / 2;
+    let x = pane.x() + (pane.width() as i32 - scroll_w() - 2 - w) / 2;
     let mid = pane.y() + pane.height() as i32 / 2;
     if let Some((label, tick)) = busy {
         widgets::draw_barber(c, fs, tm, Rect::new(x, mid - 14, w as u32, 28), label, *tick);
@@ -2132,7 +2132,7 @@ fn draw_view(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, region: Rect, r
     let visible = ((pane.height() as i32 - 2) / rh).max(1) as usize;
     // The scroll bar column is always there (a full-height thumb when everything fits), so the rows
     // and their rules keep the same width on every page.
-    let list_w = pane.width() as i32 - (SCROLL_W + 2);
+    let list_w = pane.width() as i32 - (scroll_w() + 2);
     let mut local = Vec::new();
 
     if v.rows.is_empty() {
@@ -2151,14 +2151,14 @@ fn draw_view(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, region: Rect, r
         }
     }
     {
-        let x = pane.x() + pane.width() as i32 - SCROLL_W - 1;
+        let x = pane.x() + pane.width() as i32 - scroll_w() - 1;
         // The column runs on below the last row, down to y 166 (1 px clear of the bottom line).
         let bottom = pane.y() + pane.height() as i32 - 1;
-        let track = Rect::new(x, top, SCROLL_W as u32, (bottom - top).max(visible as i32 * rh) as u32);
+        let track = Rect::new(x, top, scroll_w() as u32, (bottom - top).max(visible as i32 * rh) as u32);
         let sb = ScrollBar::new(track, v.rows.len(), visible, v.scroll);
         sb.draw(c, tm, v.sb_drag.then_some(SbPart::Thumb));
         if on_screen && !v.in_root && sb.needed() {
-            local.push((Rect::new(x - 1, top, SCROLL_W as u32 + 2, track.height()), Hit::Scroll { total: v.rows.len(), visible }));
+            local.push((Rect::new(x - 1, top, scroll_w() as u32 + 2, track.height()), Hit::Scroll { total: v.rows.len(), visible }));
         }
     }
     if let (Some((row, items, cur, hi)), true) = (&v.popup, on_screen) {

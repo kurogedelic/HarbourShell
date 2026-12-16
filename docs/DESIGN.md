@@ -188,6 +188,28 @@ Harbour is drawn for the Cardputer Zero's 320 x 170. On a bigger screen (`HARBOU
 * **Home is the desk.** Its icons stand on the desk's background in columns from the right edge, top to bottom (each
   name on a small paper plate); Up/Down move in a column, Left/Right to the next column. A press on the empty desk gives
   Home the keyboard. There is no list view and no scrolling on the desk.
+* **Icons go where they are put.** Every tile stands in a slot (a column counted from the right edge, a row from the
+  top) and can be dragged to another one: a frame shows where it settles, a taken slot gives the nearest free one, and
+  dropping an app on a Home folder still files it there. Tiles nobody moved fill the free slots down the columns from the
+  right edge, so a fresh desk looks as it always did. The slots are saved by tile id in `desk_layout.json` next to
+  `folders.json`; the right-click menu on empty desk has **Clean Up** (forget them all). Windows open left of the
+  last column in use. The arrow keys go by where the tiles stand (Up and Down in the column, Left and Right to the
+  nearest column that way).
+* **Several tiles at once.** Cmd / Ctrl + click adds a tile to the selection or takes it away, Shift + click takes
+  everything from the selected tile to the clicked one, a drag from empty desk pulls a rubber band (with Cmd / Ctrl
+  or Shift held it adds to what is marked), Cmd / Ctrl + A marks all, Esc or an arrow key goes back to one tile, and a
+  plain click on empty desk lets go. Dragging one marked tile carries them all by the same number of slots (each
+  settles in the nearest free one); marked apps dropped on a Home folder all go in. The right-click menu on marked
+  files and folders is **Move to Trash** (all of them). A plain click on one of several marked tiles, without a drag,
+  leaves just that one. Selection is desk-only and is not saved.
+* **The desk folder.** What lies in the user's Desktop folder (`XDG_DESKTOP_DIR`, else `~/Desktop`; `HARBOUR_DESKTOP`
+  names another) stands on the desk after the apps: folders first, then files, each by name; names with a leading dot
+  stay out and at most 200 show. The folder is looked at once a second and the tiles follow it. Return or a double click
+  opens a file in the app that takes it (the road of Files' Open With; no app = a note saying so) and a folder in Files;
+  the right-click menu has Open and Move to Trash (the Files Trash). These tiles are not apps: they cannot be dragged
+  into a Home folder, hidden or put in Recent. Dragging files or folders (one, or several marked) onto a folder tile of the desk folder moves them
+  into it (a free name when the name is taken; a folder cannot go into itself); the folder tile gets a frame while the
+  pointer is over it, and a note says what moved. The rubber band is a 1 px frame in a 50% dither with nothing inside. Not on the Cardputer Zero's own screen: there Home stays apps only.
 * **A folder is a window.** Opening a folder on the desk gives it a window of its own showing its apps the way Home
   does (no `..` tile); the desk keeps its icons. An app opened from it gets its own window; Esc closes the folder.
 * **System sounds.** A short click when the menu highlight moves, and blips when a menu or window opens or closes
@@ -212,6 +234,8 @@ Harbour is drawn for the Cardputer Zero's 320 x 170. On a bigger screen (`HARBOU
     window), Settings, Text Editor, Terminal.
   * Rule for a flexible app: anything that depends on the screen size is computed when drawing or handling input
     (a small `fn`, not a `const`); at 320 x 170 it gives exactly the old numbers.
+* **Right click** opens the screen's own context menu at the pointer; a screen with none (Settings, the Calculator...)
+  opens its window's menu there too, as a click on its title bar does. (On the Cardputer Zero's screen it drops from the strip.)
 * **Pointer:** a press on a window behind brings it to the front (that press only focuses). Drag a window by its title
   bar; drag the bottom-right corner of a flexible window to resize it. Windows stay on the desk.
 * **Keys** go to the focused window (or Home). Ctrl+` steps through the windows and Home.

@@ -1119,8 +1119,6 @@ impl ScrollBar {
         (pos as usize * max_off + span as usize / 2) / span as usize
     }
 
-    /// Always drawn (the thumb fills the track when everything fits), so a screen keeps the same
-    /// layout whether or not it scrolls; only `hit` ignores a bar that is not needed.
     pub fn draw(&self, c: &mut Canvas, tm: &ThemeManager, active: Option<SbPart>) {
         self.paint(c, tm.get_color("foreground"), tm.get_color("widget_face_active"), tm.get_color("surface_sunken"), tm.get_color("line"), active);
     }
@@ -1135,26 +1133,164 @@ impl ScrollBar {
         self.paint(c, ink, page, page, line, active);
     }
 
+    /// Always drawn, so a screen keeps the same layout whether or not it scrolls; only `hit` ignores a
+    /// bar that is not needed. Then the track shows no thumb and the arrows are in the track's lighter
+    /// tone. The two end boxes are squares of the bar's width, set apart from the thumb by the track.
     fn paint(&self, c: &mut Canvas, ink: Color, surface: Color, well: Color, line: Color, active: Option<SbPart>) {
+        let live = self.needed();
         let t = self.track();
-        dither::fill_two_tone(c, t, well, line, Pattern::Half);
         let a = self.arrow_h();
+        dither::fill_two_tone(c, t, well, line, Pattern::Half);
+        // The track's side rules (the boxes and the thumb draw theirs).
+        ui::fill_rect(c, Rect::new(t.x(), t.y(), 1, t.height()), ink);
+        ui::fill_rect(c, Rect::new(t.x() + t.width() as i32 - 1, t.y(), 1, t.height()), ink);
+        // Arrow boxes: square, a solid triangle in a box of 9 and more, in a smaller one just a bar
+        // along the edge the arrow points to (a triangle would fill a box of 4 solid).
+        let base = (a * 5 / 12).max(3) | 1;
+        let height = (base + 1) / 2;
         for (i, (y, up)) in [(self.rect.y(), true), (self.rect.y() + self.rect.height() as i32 - a, false)].into_iter().enumerate() {
             let r = Rect::new(self.rect.x(), y, a as u32, a as u32);
-            let pressed = active == Some(if i == 0 { SbPart::Up } else { SbPart::Down });
+            let pressed = live && active == Some(if i == 0 { SbPart::Up } else { SbPart::Down });
             ui::fill_rect(c, r, if pressed { ink } else { surface });
             ui::draw_rect(c, r, ink);
-            c.set_draw_color(if pressed { surface } else { ink });
-            let (cx, cy) = (r.x() + a / 2, r.y() + a / 2);
-            for k in 0..2 {
-                let (ax, ay) = if up { (cx - 1 + k, cy - k) } else { (cx - 1 + k, cy + k) };
-                let _ = c.draw_line((ax - k, ay), (ax + k + 1 - k, ay));
+            c.set_draw_color(if pressed { surface } else if live { ink } else { line });
+            if a >= 9 {
+                let (cx, top) = (r.x() + a / 2, r.y() + (a - height) / 2);
+                for k in 0..height {
+                    let half = if up { k } else { height - 1 - k };
+                    let _ = c.draw_line((cx - half, top + k), (cx + half, top + k));
+                }
+            } else {
+                let bar_y = if up { r.y() + 1 } else { r.y() + a - 2 };
+                let _ = c.draw_line((r.x() + 1, bar_y), (r.x() + a - 2, bar_y));
             }
-            let _ = c.draw_point((cx, if up { cy - 1 } else { cy + 1 }));
+        }
+        if live {
+            // At an end of the track the thumb keeps one dither row clear of the box, so each box
+            // stays a square of its own.
+            let th = self.thumb();
+            let up = i32::from(th.y() <= t.y());
+            let down = i32::from(th.y() + th.height() as i32 >= t.y() + t.height() as i32);
+            let r = Rect::new(th.x(), th.y() + up, th.width(), (th.height() as i32 - up - down).max(3) as u32);
+            ui::fill_rect(c, r, if active == Some(SbPart::Thumb) { ink } else { surface });
+            ui::draw_rect(c, r, ink);
+        }
+    }
+}
+
+// ----------------------------------------------------------------- horizontal scroll bar
+
+/// The sideways twin of [`ScrollBar`]: square boxes at both ends (the bar's height), the thumb in
+/// between. `Up` / `PageUp` mean left, `Down` / `PageDown` right.
+pub struct HScrollBar {
+    pub rect: Rect,
+    pub total: usize,
+    pub visible: usize,
+    pub offset: usize,
+}
+
+impl HScrollBar {
+    pub fn new(rect: Rect, total: usize, visible: usize, offset: usize) -> Self {
+        Self { rect, total, visible, offset }
+    }
+
+    pub fn needed(&self) -> bool {
+        self.total > self.visible
+    }
+
+    fn box_w(&self) -> i32 {
+        self.rect.height() as i32
+    }
+
+    fn track(&self) -> Rect {
+        let a = self.box_w();
+        Rect::new(self.rect.x() + a, self.rect.y(), (self.rect.width() as i32 - 2 * a).max(1) as u32, self.rect.height())
+    }
+
+    pub fn thumb(&self) -> Rect {
+        let t = self.track();
+        let max_off = self.total.saturating_sub(self.visible).max(1);
+        let len = ((t.width() as usize * self.visible) / self.total.max(1)).clamp(8, t.width() as usize) as i32;
+        let span = t.width() as i32 - len;
+        let x = t.x() + (span as usize * self.offset.min(max_off) / max_off) as i32;
+        Rect::new(x, t.y(), len as u32, t.height())
+    }
+
+    pub fn hit(&self, x: i32, y: i32) -> Option<SbPart> {
+        if !contains(self.rect, x, y) || !self.needed() {
+            return None;
+        }
+        let a = self.box_w();
+        if x < self.rect.x() + a {
+            return Some(SbPart::Up);
+        }
+        if x >= self.rect.x() + self.rect.width() as i32 - a {
+            return Some(SbPart::Down);
         }
         let th = self.thumb();
-        ui::fill_rect(c, th, if active == Some(SbPart::Thumb) { ink } else { surface });
-        ui::draw_rect(c, th, ink);
+        Some(if contains(th, x, y) {
+            SbPart::Thumb
+        } else if x < th.x() {
+            SbPart::PageUp
+        } else {
+            SbPart::PageDown
+        })
+    }
+
+    /// What a press at (x, y) does: the new offset and whether a thumb drag starts.
+    pub fn press(&self, x: i32, y: i32) -> Option<(usize, bool)> {
+        let max_off = self.total.saturating_sub(self.visible);
+        let page = self.visible.max(1);
+        Some(match self.hit(x, y)? {
+            SbPart::Up => (self.offset.saturating_sub(1), false),
+            SbPart::Down => ((self.offset + 1).min(max_off), false),
+            SbPart::PageUp => (self.offset.saturating_sub(page), false),
+            SbPart::PageDown => ((self.offset + page).min(max_off), false),
+            SbPart::Thumb => (self.offset, true),
+        })
+    }
+
+    /// Offset that puts the thumb's centre at screen x (for dragging).
+    pub fn offset_for_x(&self, x: i32) -> usize {
+        let t = self.track();
+        let th = self.thumb();
+        let span = (t.width() as i32 - th.width() as i32).max(1);
+        let pos = (x - t.x() - th.width() as i32 / 2).clamp(0, span);
+        let max_off = self.total.saturating_sub(self.visible);
+        (pos as usize * max_off + span as usize / 2) / span as usize
+    }
+
+    pub fn draw(&self, c: &mut Canvas, tm: &ThemeManager, active: Option<SbPart>) {
+        let (ink, surface) = (tm.get_color("foreground"), tm.get_color("widget_face_active"));
+        let (well, line) = (tm.get_color("surface_sunken"), tm.get_color("line"));
+        let live = self.needed();
+        let t = self.track();
+        let a = self.box_w();
+        dither::fill_two_tone(c, t, well, line, Pattern::Half);
+        ui::fill_rect(c, Rect::new(t.x(), t.y(), t.width(), 1), ink);
+        ui::fill_rect(c, Rect::new(t.x(), t.y() + t.height() as i32 - 1, t.width(), 1), ink);
+        let base = (a * 5 / 12).max(3) | 1;
+        let depth = (base + 1) / 2;
+        for (i, (x, left)) in [(self.rect.x(), true), (self.rect.x() + self.rect.width() as i32 - a, false)].into_iter().enumerate() {
+            let r = Rect::new(x, self.rect.y(), a as u32, a as u32);
+            let pressed = live && active == Some(if i == 0 { SbPart::Up } else { SbPart::Down });
+            ui::fill_rect(c, r, if pressed { ink } else { surface });
+            ui::draw_rect(c, r, ink);
+            c.set_draw_color(if pressed { surface } else if live { ink } else { line });
+            let (cy, x0) = (r.y() + a / 2, r.x() + (a - depth) / 2);
+            for k in 0..depth {
+                let half = if left { k } else { depth - 1 - k };
+                let _ = c.draw_line((x0 + k, cy - half), (x0 + k, cy + half));
+            }
+        }
+        if live {
+            let th = self.thumb();
+            let l = i32::from(th.x() <= t.x());
+            let r = i32::from(th.x() + th.width() as i32 >= t.x() + t.width() as i32);
+            let rc = Rect::new(th.x() + l, th.y(), (th.width() as i32 - l - r).max(3) as u32, th.height());
+            ui::fill_rect(c, rc, if active == Some(SbPart::Thumb) { ink } else { surface });
+            ui::draw_rect(c, rc, ink);
+        }
     }
 }
 

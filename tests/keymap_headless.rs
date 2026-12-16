@@ -27,6 +27,7 @@ fn run(name: &str, script: &str) {
         .env("HARBOUR_NO_EVDEV", "1")
         .env("HARBOUR_CONFIG", d.join("config.json"))
         .env("HARBOUR_DATA", d.join("data"))
+        .env("HARBOUR_DESKTOP", d.join("desktop"))
         .env("HARBOUR_AGENT_DIR", d.join("agent"))
         .env("HARBOUR_IME_DIR", d.join("ime"))
         .env("HARBOUR_SHOT_DIR", d.join("shots"))
@@ -161,3 +162,15 @@ fn tab_bars_switch_with_tab_and_a_held_tab_does_not_step_through_them() {
     );
 }
 
+
+#[test]
+fn a_single_tab_in_an_app_opens_the_app_name_menu_and_tab_closes_it() {
+    run(
+        "tab-menu",
+        &format!(
+            "wait:200,{},Tab,wait:450,expect:menu=1&screen=calendar,Tab,wait:450,expect:menu=0,\
+             Tab,wait:450,expect:menu=1,Escape,wait:100,expect:menu=0&screen=calendar",
+            open("calendar")
+        ),
+    );
+}

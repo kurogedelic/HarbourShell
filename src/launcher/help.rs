@@ -106,7 +106,7 @@ impl HelpView {
 
     fn sb_rect(&self) -> Rect {
         let top = self.list_top();
-        Rect::new(grid::scroll_x(), top + 1, grid::SCROLL_W as u32, (grid::frame_bottom() - top - 1) as u32)
+        Rect::new(grid::scroll_x(), top + 1, grid::scroll_w() as u32, (grid::frame_bottom() - top - 1) as u32)
     }
 
     pub fn rows(&self) -> &[HelpRow] {

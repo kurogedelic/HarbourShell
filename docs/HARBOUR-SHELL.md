@@ -140,7 +140,7 @@ Script tokens (comma separated): key names, `ctrl+key`, `alt+key`, `shift+key`, 
 `editor`, `terminal`, ... or the app name in lower case without spaces), `agent`, `menu`, `modal`, `locked`, `zoom` (0/1); a mismatch is
 printed and the run exits with status 3; `has=word` checks the app's own description), `state` (prints them), `rep:Key` (one auto-repeat press). `cargo test --test keymap_headless` runs the key scheme this way.
 
-Environment: `HARBOUR_FB`, `HARBOUR_HEADLESS`, `HARBOUR_MOCK`, `HARBOUR_SCALE`, `HARBOUR_SCREEN=WxH` (a bigger screen: the desk or full mode), `HARBOUR_MODE=desk|full`, `HARBOUR_PANEL=color|gray|mono`,
+Environment: `HARBOUR_FB`, `HARBOUR_HEADLESS`, `HARBOUR_MOCK`, `HARBOUR_SCALE`, `HARBOUR_SCREEN=WxH` (a bigger screen: the desk or full mode), `HARBOUR_DESKTOP` (the folder whose files stand on the desk; default `~/Desktop`), `HARBOUR_MODE=desk|full`, `HARBOUR_PANEL=color|gray|mono`,
 `HARBOUR_ROTATE=90|180|270`, `HARBOUR_SCRIPT`, `HARBOUR_SHOT_DIR`, `HARBOUR_APP_DIR`, `HARBOUR_ROOT`,
 `HARBOUR_DATA`, `HARBOUR_CONFIG`, `HARBOUR_ORDER_FILE`, `HARBOUR_EVDEV`, `HARBOUR_NO_EVDEV`, `HARBOUR_CURSOR=x,y`, `HARBOUR_START_LOCKED=1`,
 `HARBOUR_LAUNCH_SHOT=<file.bmp>` (saves the "Opening" screen).

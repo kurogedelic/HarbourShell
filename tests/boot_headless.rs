@@ -36,6 +36,7 @@ fn run_cfg(name: &str, size: &str, config: &str) -> Vec<Vec<u8>> {
         .env("HARBOUR_NO_EVDEV", "1")
         .env("HARBOUR_CONFIG", d.join("config.json"))
         .env("HARBOUR_DATA", d.join("data"))
+        .env("HARBOUR_DESKTOP", d.join("desktop"))
         .env("HARBOUR_AGENT_DIR", d.join("agent"))
         .env("HARBOUR_IME_DIR", d.join("ime"))
         .env("HARBOUR_SHOT_DIR", d.join("shots"))

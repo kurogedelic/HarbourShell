@@ -144,18 +144,40 @@ fn read_dir(dir: &Path, hidden: bool) -> Result<Vec<Entry>, String> {
     Ok(v)
 }
 
-const LIST_Y: i32 = grid::BAR_H + grid::MARGIN + grid::ROW_H;
-const LIST_X: i32 = grid::MARGIN;
+/// A window on a bigger screen has its own frame line, so the list sits flush with it (no margin)
+/// and the scroll bar is flush with the list (one line between them); the Cardputer Zero's screen keeps its margins.
+fn roomy() -> bool {
+    grid::sw() > grid::SCREEN_W || grid::sh() > grid::SCREEN_H
+}
+fn pad() -> i32 {
+    if roomy() { 0 } else { grid::MARGIN }
+}
+fn gap() -> i32 {
+    if roomy() { 0 } else { grid::GUTTER }
+}
+fn list_x() -> i32 {
+    pad()
+}
+fn path_y() -> i32 {
+    grid::BAR_H + pad()
+}
+fn list_y() -> i32 {
+    path_y() + grid::ROW_H
+}
+fn bar_x() -> i32 {
+    if roomy() { grid::sw() - pad() - grid::scroll_w() } else { grid::scroll_x() }
+}
 fn list_w() -> i32 {
-    grid::scroll_x() - grid::GUTTER - grid::MARGIN
+    bar_x() - gap() - pad()
 }
 fn visible() -> usize {
-    ((grid::sh() - grid::WINDOW_INSET - LIST_Y) / grid::ROW_H) as usize
+    ((grid::sh() - grid::WINDOW_INSET - list_y()) / grid::ROW_H) as usize
 }
 /// The list's box and the scroll bar run down to y 168 (1 px above the screen's last row); the
 /// 5 px under the last whole row are the box's paper, not an empty band.
 fn list_bottom() -> i32 {
-    grid::frame_bottom() + 1
+    // In a window the list runs to the window's own frame line, with no gap under it.
+    if roomy() { grid::sh() } else { grid::frame_bottom() + 1 }
 }
 impl Files {
     pub fn new(dir: PathBuf) -> Self {
@@ -321,6 +343,9 @@ impl Files {
         if paint_installed() {
             rows.push("Paint".into());
         }
+        if stack_installed() {
+            rows.push("HarbourStack".into());
+        }
         let title = format!("Open \"{}\" with:", e.name);
         self.modal = Some(Dialog::new(DialogKind::Pick(ListPicker::new(&title, rows).with_button("Open")), Ask::OpenWith(p)));
     }
@@ -428,6 +453,9 @@ impl Files {
                 if paint_installed() {
                     names.push("Paint");
                 }
+                if stack_installed() {
+                    names.push("HarbourStack");
+                }
                 if let Some(n) = names.get(i) {
                     return AppAction::Open { app: Some((*n).to_string()), path };
                 }
@@ -453,16 +481,19 @@ impl Files {
     }
 
     fn row_at(&self, x: i32, y: i32) -> Option<usize> {
-        let r = Rect::new(LIST_X, LIST_Y, list_w() as u32, (visible() as i32 * grid::ROW_H) as u32);
+        let r = Rect::new(list_x(), list_y(), list_w() as u32, (visible() as i32 * grid::ROW_H) as u32);
         if !contains(r, x, y) {
             return None;
         }
-        let i = self.scroll + ((y - LIST_Y) / grid::ROW_H) as usize;
+        let i = self.scroll + ((y - list_y()) / grid::ROW_H) as usize;
         (i < self.entries.len()).then_some(i)
     }
 
     fn scrollbar(&self) -> ScrollBar {
-        let r = Rect::new(grid::scroll_x(), LIST_Y, grid::SCROLL_W as u32, (list_bottom() - LIST_Y) as u32);
+        // On a bigger screen the bar runs the height of the path bar and the list together, and stops one
+        // 16 px cell short of the window's corner, where the resize mark is.
+        let (top, bottom) = if roomy() { (path_y(), list_bottom() - grid::ROW_H) } else { (list_y(), list_bottom()) };
+        let r = Rect::new(bar_x(), top, grid::scroll_w() as u32, (bottom - top) as u32);
         ScrollBar::new(r, self.entries.len(), visible(), self.scroll)
     }
 
@@ -476,6 +507,10 @@ impl Files {
 impl LauncherApp for Files {
     fn sizing(&self) -> crate::launcher::app::Sizing {
         crate::launcher::app::Sizing::Flexible
+    }
+
+    fn resize_cell(&self) -> bool {
+        true
     }
 
     fn help(&self) -> Vec<(String, String)> {
@@ -742,7 +777,7 @@ impl LauncherApp for Files {
         ui::fill_rect(c, Rect::new(0, grid::BAR_H, grid::sw() as u32, (grid::sh() - grid::BAR_H) as u32), tm.get_color("home_bg"));
 
         // Path bar, boxed, with a rule under it.
-        let bar = Rect::new(LIST_X, grid::BAR_H + grid::MARGIN, list_w() as u32, grid::ROW_H as u32);
+        let bar = Rect::new(list_x(), path_y(), list_w() as u32, grid::ROW_H as u32);
         ui::fill_rect(c, bar, alt);
         let mut path_w = list_w() - 12;
         if let Some((p, cut)) = &self.clip {
@@ -759,7 +794,7 @@ impl LauncherApp for Files {
         widgets::draw_row_rule(c, tm, bar);
         ui::draw_rect(c, bar, line);
 
-        let area = Rect::new(LIST_X, LIST_Y, list_w() as u32, (list_bottom() - LIST_Y) as u32);
+        let area = Rect::new(list_x(), list_y(), list_w() as u32, (list_bottom() - list_y()) as u32);
         ui::fill_rect(c, area, paper);
         if self.entries.iter().all(|e| e.parent) {
             // Nothing but ".." (or nothing at all): say so on the row below it.
@@ -769,8 +804,8 @@ impl LauncherApp for Files {
             fs.draw_text(c, area.x() + 20, widgets::text_origin(area.y() + row * grid::ROW_H, grid::ROW_H), &msg, faint);
         }
         for (n, e) in self.entries.iter().enumerate().skip(self.scroll).take(visible()) {
-            let y = LIST_Y + (n - self.scroll) as i32 * grid::ROW_H;
-            let row = Rect::new(LIST_X, y, list_w() as u32, grid::ROW_H as u32);
+            let y = list_y() + (n - self.scroll) as i32 * grid::ROW_H;
+            let row = Rect::new(list_x(), y, list_w() as u32, grid::ROW_H as u32);
             let sel = n == self.cursor;
             if sel {
                 widgets::draw_row_plate(c, tm, row);
@@ -857,6 +892,10 @@ fn wrap_chars(fs: &crate::font::FontSystem, s: &str, w: i32, max: usize) -> Vec<
 }
 
 /// "Edit in Paint" / "Open With > Paint" only exist when the Paint app is registered.
+pub fn stack_installed() -> bool {
+    crate::launcher::apps::REGISTRY.iter().any(|d| d.name == "HarbourStack")
+}
+
 pub fn paint_installed() -> bool {
     crate::launcher::apps::REGISTRY.iter().any(|d| d.name == "Paint")
 }
