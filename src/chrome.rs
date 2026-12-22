@@ -347,7 +347,8 @@ pub fn draw_menu_bar(c: &mut Canvas, assets: &mut AssetStore, fs: &FontSystem, t
         ui::line(c, 0, BAR_H - 2, screen_w() as i32 - 1, BAR_H - 2, rl.dark);
     }
     ui::line(c, 0, BAR_H - 1, screen_w() as i32 - 1, BAR_H - 1, ink);
-    draw_anchor(c, assets, 7, BAR_ICON_Y, ink, dim);
+    // The anchor is 11 px tall, at the top of its cell: a pixel lower puts it in the middle.
+    draw_anchor(c, assets, 7, BAR_ICON_Y + 1, ink, dim);
     let x = 22;
 
     if st.bare {
