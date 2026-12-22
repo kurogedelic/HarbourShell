@@ -1,7 +1,7 @@
 //! System icons: the 32 x 32 pictures dialogs show at their left (caution, stop, note, bomb), a set of
 //! their own next to the app icons. They are drawn by hand in the private atlas
-//! `assets/icons-src/system-icons.png` and sliced into `assets/images/system/<name>.png` by
-//! `tools/icons_atlas.py --system unpack` (see docs/ICON-GUIDELINE.md).
+//! `assets/icons-src/system-mono.png` and sliced into `assets/images/system/<name>.png` by
+//! `tools/icons_atlas.py unpack system --mono` (see docs/ICON-GUIDELINE.md).
 //!
 //! An icon whose file is missing (not drawn yet) is simply absent: callers then lay out as if the
 //! dialog had no picture (or fall back to their own drawing, like [`crate::launcher::alert`]).
