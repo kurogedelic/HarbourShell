@@ -20,8 +20,8 @@ pub const OTHER: &str = "Document";
 const PAGE: &str = "icons/File";
 /// The band inside the page's outline (the page is x 7..=24, y 4..=26 of the 32 px cell).
 pub const BAND: (i32, i32, i32, i32) = (8, 18, 16, 8);
-/// 3 x 5 letters, one pixel apart: four fill 15 of the band's 16 px.
-pub const MAX_LABEL: usize = 4;
+/// 3 x 5 letters, one pixel apart: three take 11 of the band's 16 px. A fourth would touch the outline.
+pub const MAX_LABEL: usize = 3;
 
 struct Kinds(HashMap<String, (String, Option<String>)>);
 
@@ -39,7 +39,7 @@ impl Kinds {
         Kinds(m)
     }
 
-    /// The kind of a file called `name`, and what its band says (None: no band).
+    /// The kind of a file called `name`, and what its band says (None: nothing).
     fn of(&self, name: &str) -> (&str, Option<String>) {
         let ext = match name.rsplit_once('.') {
             Some((stem, e)) if !stem.is_empty() && !e.is_empty() => e.to_ascii_lowercase(),
@@ -47,7 +47,7 @@ impl Kinds {
         };
         let (kind, own) = self.0.get(&ext).map_or((OTHER, None), |(k, l)| (k.as_str(), l.as_deref()));
         let label: String = own.unwrap_or(&ext).chars().take(MAX_LABEL).map(|c| c.to_ascii_uppercase()).collect();
-        // A letter the small face does not have would leave a hole: better no band.
+        // A letter the small face does not have would leave a hole: better no label.
         let fits = label.chars().all(|c| c.is_ascii_alphanumeric());
         (kind, (fits && !label.is_empty()).then_some(label))
     }
@@ -64,11 +64,10 @@ pub fn draw(c: &mut Canvas, assets: &mut AssetStore, name: &str, r: Rect, palett
     let own = format!("icons/doc/{kind}");
     let key = if assets.size(&own).is_some() { own.as_str() } else { PAGE };
     let _ = assets.blit_icon(c, key, r, palette);
-    if let (Some(t), Some(paper)) = (label, palette.white) {
-        let (x, y, w, h) = BAND;
-        crate::ui::fill_rect(c, Rect::new(r.x() + x, r.y() + y, w as u32, h as u32), palette.ink);
-        // The page's outline goes on under the band, so the letters sit one row below its middle.
-        mini::draw(c, r.x() + x + (w - mini::width(&t)) / 2, r.y() + y + 2, &t, paper);
+    if let Some(t) = label {
+        // Ink on the page itself, clear of the shade along its bottom row.
+        let (x, y, w, _) = BAND;
+        mini::draw(c, r.x() + x + (w - mini::width(&t)) / 2, r.y() + y + 1, &t, palette.ink);
     }
 }
 
@@ -93,9 +92,9 @@ mod tests {
             ("game.nes", "Rom", "NES"),
             ("system.rom", "Rom", "ROM"),
             ("card.img", "Disk", "IMG"),
-            ("wave.graph", "Graph", "GRPH"),
-            ("x.hstack", "Stack", "STAK"),
-            ("x.unknown", OTHER, "UNKN"),
+            ("wave.graph", "Graph", "GPH"),
+            ("x.hstack", "Stack", "STK"),
+            ("x.unknown", OTHER, "UNK"),
             ("README", OTHER, ""),
             ("ends.", OTHER, ""),
             (".txt", OTHER, ""),
@@ -111,7 +110,7 @@ mod tests {
         assert!(k.0.len() > 100);
         for ext in k.0.keys() {
             let l = k.of(&format!("a.{ext}")).1.unwrap_or_else(|| panic!("{ext} has no label"));
-            assert!(mini::width(&l) < BAND.2 && l.chars().all(|c| mini::glyph(c).is_some()), "{ext}: {l}");
+            assert!(mini::width(&l) + 4 <= BAND.2 && l.chars().all(|c| mini::glyph(c).is_some()), "{ext}: {l}");
         }
         // Nothing the shell opens is a plain Document.
         use crate::launcher::{apps, fileops};
