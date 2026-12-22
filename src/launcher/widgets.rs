@@ -904,6 +904,28 @@ impl<'a> Field<'a> {
     }
 }
 
+/// A password as stars. While it is typed at its end (`caret` after the last character) that
+/// character shows, so a slip on a small keyboard can be seen.
+fn mask(text: &str, caret: Option<usize>) -> String {
+    let n = text.chars().count();
+    match text.chars().last() {
+        Some(last) if caret == Some(n) => "*".repeat(n - 1) + &last.to_string(),
+        _ => "*".repeat(n),
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    #[test]
+    fn only_the_character_just_typed_shows() {
+        assert_eq!(super::mask("secreth", Some(7)), "******h");
+        assert_eq!(super::mask("secreth", Some(3)), "*******", "the caret is elsewhere");
+        assert_eq!(super::mask("secreth", None), "*******", "not being typed");
+        assert_eq!(super::mask("", Some(0)), "");
+        assert_eq!(super::mask("パス", Some(2)), "*ス");
+    }
+}
+
 pub fn draw_field(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, r: Rect, f: &Field) {
     let ink = f.ink.unwrap_or_else(|| tm.get_color("foreground"));
     let fill = f.fill.unwrap_or_else(|| tm.get_color("surface_sunken"));
@@ -920,7 +942,7 @@ pub fn draw_field(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, r: Rect, f
     if room <= 0 {
         return;
     }
-    let shown: String = if f.masked { "*".repeat(f.text.chars().count()) } else { f.text.to_string() };
+    let shown: String = if f.masked { mask(f.text, f.caret) } else { f.text.to_string() };
     let col = f.caret.map(|k| k.min(shown.chars().count()));
     let before_w = col.map_or(0, |k| fs.measure_text(&shown.chars().take(k).collect::<String>()));
     let shift = (before_w - (room - 2)).max(0);
