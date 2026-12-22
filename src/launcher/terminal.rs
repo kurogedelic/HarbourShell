@@ -630,8 +630,10 @@ impl Terminal {
                         Some(tf) if tf.has(cell.ch) && !wide => tf.draw_char_centered(c, px, py, cell.ch, CELL_W, color),
                         // Everything else (e.g. Japanese) falls back to M+, nudged up to fit the row.
                         _ => {
-                            let mut tmp = [0u8; 4];
-                            fs.draw_text(c, px, py - 1, cell.ch.encode_utf8(&mut tmp), color);
+                            if !fs.draw_cell(c, px, py - 1, cell.ch, color) {
+                                let mut tmp = [0u8; 4];
+                                fs.draw_text(c, px, py - 1, cell.ch.encode_utf8(&mut tmp), color);
+                            }
                         }
                     }
                 }
