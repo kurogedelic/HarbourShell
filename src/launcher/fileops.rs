@@ -24,6 +24,8 @@ pub enum OpenKind {
     Music,
     /// A HyperCard stack (a `.hstack` text stack, or a real one: `STAK` at byte 4).
     Stack,
+    /// A Graph document (`.graph`).
+    Graph,
 }
 
 impl OpenKind {
@@ -35,6 +37,7 @@ impl OpenKind {
             OpenKind::Sheet => "Sheet",
             OpenKind::Music => "Music",
             OpenKind::Stack => "Stacks",
+            OpenKind::Graph => "Graph",
         }
     }
 }
@@ -61,6 +64,8 @@ pub fn open_kind(p: &Path) -> Option<OpenKind> {
         Some(OpenKind::Music)
     } else if e == "hstack" || (e.is_empty() && is_hypercard_stack(p)) {
         Some(OpenKind::Stack)
+    } else if e == "graph" {
+        Some(OpenKind::Graph)
     } else {
         None
     }
@@ -524,6 +529,7 @@ pub fn item_info(p: &Path) -> Result<ItemInfo, String> {
             Some(OpenKind::Sheet) => "Spreadsheet",
             Some(OpenKind::Music) => "Audio",
             Some(OpenKind::Stack) => "HyperCard stack",
+            Some(OpenKind::Graph) => "Graph file",
             None => "File",
         }
     };
@@ -901,6 +907,8 @@ mod tests {
         assert_eq!(k("a.csv"), Some(OpenKind::Sheet));
         assert_eq!(k("a.mp3"), Some(OpenKind::Music));
         assert_eq!(k("a.wav"), Some(OpenKind::Music));
+        assert_eq!(k("a.graph"), Some(OpenKind::Graph));
+        assert_eq!(k("a.GRAPH"), Some(OpenKind::Graph));
         assert_eq!(k("a.bin"), None);
         assert_eq!(k("README"), None);
         assert!(cannot_open_reason(Path::new("a.bin")).contains(".bin"));

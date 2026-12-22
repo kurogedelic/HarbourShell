@@ -42,6 +42,7 @@ pub const JA: &[(&str, &str)] = &[
     ("Link", "リンク"),
     ("Text file", "テキストファイル"),
     ("Spreadsheet", "表計算"),
+    ("Graph file", "グラフ"),
     ("File", "ファイル"),
     // Text Editor / Sheet / Images / Paint / Recorder: shared messages
     ("Renamed", "名前を変更しました"),

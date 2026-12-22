@@ -197,6 +197,21 @@ fn a_desk_file_opened_into_an_app_with_unsaved_work_asks_first() {
 }
 
 #[test]
+fn a_graph_file_on_the_desk_opens_in_graph() {
+    run_checked(
+        "desk-graph",
+        "800x480",
+        "wait:1500,goto:wave.graph,Return,wait:900,expect:screen=graph&has=sin(x)&windows=1",
+        None,
+        &|d| {
+            std::fs::create_dir_all(d.join("desktop")).unwrap();
+            std::fs::write(d.join("desktop").join("wave.graph"), "harbour-graph 1\ntitle: Wave\nmode: function\ny = sin(x)\n").unwrap();
+        },
+        &|_| {},
+    );
+}
+
+#[test]
 fn a_right_click_opens_a_menu_at_the_pointer_even_where_a_window_has_no_context_menu() {
     // Settings and the Calculator have no context menu of their own: on the desk the window's menu
     // opens where the pointer is (not from the strip); on empty desk and on an icon the Home menu does.

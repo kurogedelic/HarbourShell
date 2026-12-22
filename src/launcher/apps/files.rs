@@ -339,13 +339,7 @@ impl Files {
         if e.is_dir {
             return;
         }
-        let mut rows: Vec<String> = ["Text Editor", "Images", "Sheet", "Music"].iter().map(|s| s.to_string()).collect();
-        if paint_installed() {
-            rows.push("Paint".into());
-        }
-        if stack_installed() {
-            rows.push("Stacks".into());
-        }
+        let rows: Vec<String> = open_with_apps().iter().map(|s| s.to_string()).collect();
         let title = format!("Open \"{}\" with:", e.name);
         self.modal = Some(Dialog::new(DialogKind::Pick(ListPicker::new(&title, rows).with_button("Open")), Ask::OpenWith(p)));
     }
@@ -449,14 +443,7 @@ impl Files {
                 };
             }
             (Ask::OpenWith(path), DialogOut::Pick(i)) => {
-                let mut names = vec!["Text Editor", "Images", "Sheet", "Music"];
-                if paint_installed() {
-                    names.push("Paint");
-                }
-                if stack_installed() {
-                    names.push("Stacks");
-                }
-                if let Some(n) = names.get(i) {
+                if let Some(n) = open_with_apps().get(i) {
                     return AppAction::Open { app: Some((*n).to_string()), path };
                 }
             }
@@ -891,13 +878,20 @@ fn wrap_chars(fs: &crate::font::FontSystem, s: &str, w: i32, max: usize) -> Vec<
     out
 }
 
-/// "Edit in Paint" / "Open With > Paint" only exist when the Paint app is registered.
-pub fn stack_installed() -> bool {
-    crate::launcher::apps::REGISTRY.iter().any(|d| d.name == "Stacks")
+/// The apps "Open With" lists, in order. The ones after Music only when they are registered.
+fn open_with_apps() -> Vec<&'static str> {
+    let mut v = vec!["Text Editor", "Images", "Sheet", "Music"];
+    v.extend(["Paint", "Stacks", "Graph"].into_iter().filter(|n| registered(n)));
+    v
 }
 
+fn registered(name: &str) -> bool {
+    crate::launcher::apps::REGISTRY.iter().any(|d| d.name == name)
+}
+
+/// "Edit in Paint" only exists when the Paint app is registered.
 pub fn paint_installed() -> bool {
-    crate::launcher::apps::REGISTRY.iter().any(|d| d.name == "Paint")
+    registered("Paint")
 }
 
 #[cfg(test)]
@@ -1193,11 +1187,11 @@ mod tests {
     #[test]
     fn enter_opens_by_type_and_explains_what_it_cannot_open() {
         let (base, mut f) = sandbox("open");
-        for n in ["n.txt", "p.png", "t.csv", "s.mp3", "x.bin", "README"] {
+        for n in ["n.txt", "p.png", "t.csv", "s.mp3", "g.graph", "x.bin", "README"] {
             std::fs::write(base.join("work").join(n), "x").unwrap();
         }
         f.reload(None);
-        for n in ["n.txt", "p.png", "t.csv", "s.mp3"] {
+        for n in ["n.txt", "p.png", "t.csv", "s.mp3", "g.graph"] {
             select(&mut f, n);
             assert_eq!(f.open(), AppAction::Open { app: None, path: base.join("work").join(n) }, "{n}");
         }
@@ -1211,6 +1205,14 @@ mod tests {
         f.modal_key(Keycode::Down); // Images
         let a = f.modal_key(Keycode::Return);
         assert_eq!(a, AppAction::Open { app: Some("Images".into()), path: base.join("work/x.bin") });
+        // The row chosen is the app opened, down to the last one.
+        select(&mut f, "t.csv");
+        f.ask_open_with();
+        for _ in 1..open_with_apps().len() {
+            f.modal_key(Keycode::Down);
+        }
+        let a = f.modal_key(Keycode::Return);
+        assert_eq!(a, AppAction::Open { app: Some("Graph".into()), path: base.join("work/t.csv") });
         let _ = std::fs::remove_dir_all(&base);
     }
 
