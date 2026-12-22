@@ -41,6 +41,16 @@ and its dither in white or black on transparent). Icons smaller than 32 px are c
 # and every icon is written to assets/images/system/<name>.png (src/launcher/sysicon.rs loads them; a dialog
 # whose icon is missing or blank lays out without it). `--system overlay` writes system-icons-overlay.png.
 #   icons_atlas.py --system unpack | names | guide | overlay | check
+# Colour icons (`--color` before the command, also together with `--system`): a second atlas of the same kind,
+#   assets/icons-src/builtin-icons-color.png + builtin-icons-color.txt   (system-icons-color.png uses system-icons.txt)
+# drawn first; the one-colour set is made from it afterwards. Colours are kept as they are drawn. The files go
+# next to the one-colour ones, which are not touched: apps/<id>/icon.png -> apps/<id>/icons/color.png,
+# assets/images/icons/<Name>.png -> assets/images/icons/color/<Name>.png (system: assets/images/system/color/).
+# Empty cells are skipped.
+#   icons_atlas.py --color unpack | names | overlay | check   (check also lists half-transparent pixels and odd colours)
+#   icons_atlas.py --color sketch [out.png]   a copy of the colour atlas as big as the name list needs, with the
+#                           one-colour icon in every cell not coloured yet (default out: <atlas>.new.png; it never
+#                           overwrites a file)
 # `--src DIR` reads the private sources from another folder (e.g. the main checkout from a git worktree).
 #
 # NOTE: the artwork sources (assets/icons-src/, assets/statusbar-src/) are kept private and are not in the public
@@ -59,12 +69,20 @@ if "--src" in sys.argv:  # the private sources live elsewhere (a git worktree ha
     src = os.path.abspath(sys.argv[k + 1])
     atlas_path = os.path.join(src, "builtin-icons-black.png")
     del sys.argv[k:k + 2]
+COLOR = "--color" in sys.argv
+if COLOR:
+    sys.argv.remove("--color")
 SYSTEM = "--system" in sys.argv
 list_name, overlay_name = "builtin-icons.txt", "guide-overlay.png"
 if SYSTEM:
     sys.argv.remove("--system")
     atlas_path = os.path.join(src, "system-icons.png")
     list_name, overlay_name = "system-icons.txt", "system-icons-overlay.png"
+if COLOR:
+    atlas_path = os.path.join(src, "system-icons-color.png" if SYSTEM else "builtin-icons-color.png")
+    overlay_name = overlay_name.replace(".png", "-color.png")
+    if not SYSTEM:
+        list_name = "builtin-icons-color.txt"
 atlas_given = "--atlas" in sys.argv
 if atlas_given:  # work on another atlas file (e.g. the black one)
     k = sys.argv.index("--atlas")
@@ -111,9 +129,18 @@ for line in open(os.path.join(src, list_name)):
 rows = (len(names) + COLS - 1) // COLS
 
 
+def mono_dest(n):
+    """The one-colour file of icon `n`."""
+    return dests.get(n) or os.path.join(root, DEFAULT_DEST.get(n, f"{DEFAULT_DIR}/{n}.png"))
+
+
 def dest(n):
     """The file icon `n` is written to / read from."""
-    return dests.get(n) or os.path.join(root, DEFAULT_DEST.get(n, f"{DEFAULT_DIR}/{n}.png"))
+    p = mono_dest(n)
+    if not COLOR:
+        return p
+    folder, name = os.path.split(p)
+    return os.path.join(folder, "icons", "color.png") if name == "icon.png" else os.path.join(folder, "color", name)
 
 
 def cell(i):
@@ -133,7 +160,7 @@ if cmd == "pack":
     print(f"packed {len(names)} icons into {atlas_path} ({atlas.width}x{atlas.height})")
 elif cmd == "unpack":
     atlas = Image.open(atlas_path).convert("RGBA")
-    if atlas.width != COLS * SIZE or atlas.height < rows * SIZE:
+    if atlas.width != COLS * SIZE or (atlas.height < rows * SIZE and not COLOR):
         sys.exit(f"the atlas is {atlas.size[0]}x{atlas.size[1]}, want {COLS * SIZE}x{rows * SIZE} (or taller) for {len(names)} cells")
     done = 0
     for i, n in enumerate(names):
@@ -142,14 +169,35 @@ elif cmd == "unpack":
         x, y = cell(i)
         out = dest(n)
         icon = atlas.crop((x, y, x + SIZE, y + SIZE))
-        if SYSTEM and not icon.split()[3].point(lambda v: 255 if v >= 128 else 0).getbbox():
+        if (SYSTEM or COLOR) and not icon.split()[3].point(lambda v: 255 if v >= 128 else 0).getbbox():
             # Not drawn yet: no file, so dialogs lay out without it (an old file is left alone).
+            # A colour atlas may also be shorter than the list: crop() gives an empty cell there.
             print(f"  {n}: empty cell, skipped")
             continue
         done += 1
         os.makedirs(os.path.dirname(out), exist_ok=True)
         icon.save(out)
-    print(f"unpacked {done} icons" + (f" into {DEFAULT_DIR}" if SYSTEM else f" (apps/<id>/icon.png and {os.path.relpath(icons_dir, root)})"))
+    print(f"unpacked {done} icons" + (" in colour" if COLOR else f" into {DEFAULT_DIR}" if SYSTEM else f" (apps/<id>/icon.png and {os.path.relpath(icons_dir, root)})"))
+elif cmd == "sketch":
+    if not COLOR:
+        sys.exit("sketch is for the colour atlas: icons_atlas.py --color sketch")
+    out = sys.argv[2] if len(sys.argv) > 2 else atlas_path[:-4] + ".new.png"
+    if os.path.exists(out):
+        sys.exit(f"{out} is there already: move it away first (it may have new drawing in it)")
+    new = Image.new("RGBA", (COLS * SIZE, rows * SIZE), (0, 0, 0, 0))
+    if os.path.exists(atlas_path):
+        new.paste(Image.open(atlas_path).convert("RGBA"), (0, 0))
+    todo = []
+    for i, n in enumerate(names):
+        x, y = cell(i)
+        if n == SKIP or new.crop((x, y, x + SIZE, y + SIZE)).getbbox():
+            continue
+        todo.append(n)
+        if os.path.exists(mono_dest(n)):
+            im = Image.open(mono_dest(n)).convert("RGBA")
+            new.paste(im, (x + (SIZE - im.width) // 2, y + (SIZE - im.height) // 2))
+    new.save(out)
+    print(f"wrote {out} ({new.width}x{new.height}); to colour: {', '.join(todo) or 'nothing'}")
 elif cmd == "names":
     for n in names:
         print(n if n == SKIP else f"{n} {os.path.relpath(dest(n), root)}")
@@ -224,6 +272,26 @@ elif cmd == "check":
         bad += out
         print(f"{n:14s} {w:2d} x {h:2d} at ({bb[0]:2d},{bb[1]:2d})" + ("   <- touches the 1 px margin" if out else ""))
     print(f"{bad} icon(s) leave the 30 x 30 safe area")
+    if COLOR:
+        # Slips of the tool: pixels that are neither there nor gone, and colours almost like a common one.
+        from collections import Counter
+        px = atlas.load()
+        used = Counter(px[x, y][:3] for x in range(atlas.width) for y in range(atlas.height) if px[x, y][3] >= 128)
+        common = [c for c, k in used.items() if k >= 20]
+        for i, n in enumerate(names):
+            x0, y0 = cell(i)
+            if n == SKIP or y0 >= atlas.height:
+                continue
+            for y in range(SIZE):
+                for x in range(SIZE):
+                    r, g, b, a = px[x0 + x, y0 + y]
+                    at = f"{n:14s} pixel ({x:2d},{y:2d}) = atlas ({x0 + x:3d},{y0 + y:3d})"
+                    if 0 < a < 255:
+                        print(f"{at}: alpha {a}, should be {'255' if a >= 128 else '0'}")
+                    if a >= 128 and used[(r, g, b)] < 20:
+                        near = min(common, key=lambda c: sum((p - q) ** 2 for p, q in zip(c, (r, g, b))), default=None)
+                        if near and max(abs(p - q) for p, q in zip(near, (r, g, b))) <= 24:
+                            print(f"{at}: #{r:02x}{g:02x}{b:02x}, almost #{near[0]:02x}{near[1]:02x}{near[2]:02x}")
 elif cmd == "extend":
     want = (COLS * SIZE, rows * SIZE)
     for f in (os.path.join(src, "builtin-icons.png"), os.path.join(src, "builtin-icons-black.png")):

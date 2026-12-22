@@ -9,6 +9,16 @@ Home 画面のアプリアイコンを描くときの決まり。形式の細か
 共有のアイコン(Folder、File、Trash、NoIcon、Controlpanel と、Harbour に同名のアプリがない公式アプリ用の Notes、
 Dictionary、Mail)は `assets/images/icons/`。元データは1枚のアトラスのままで、`unpack` がそれぞれの置き場所へ書く。
 
+**カラー版**: 先にカラーを描き、モノクロはそのあと、カラーをもとに同じ並びで作る。
+
+- 正本は `builtin-icons-color.png`、並びと名前は `builtin-icons-color.txt`。ダイアログの絵(システムアイコン、32 x 32)は
+  `system-icons-color.png` と `system-icons.txt`。色は描いたまま残る(半透明は使わない)。
+- `python3 tools/icons_atlas.py --color unpack` で、アプリのものは `apps/<id>/icons/color.png`、共有のものは
+  `assets/images/icons/color/<名前>.png` に出る。モノクロの `icon.png` は変わらない。空のマスは飛ばす。
+- `--color check` は、半透明の点と、よく使う色にほとんど同じ色の点も出す。
+- `--color sketch` は、まだカラーのないマスにモノクロの絵を下絵として置いた `*-color.new.png` を作る(上書きはしない)。
+- ダイアログの絵は、どのコマンドも `--color --system` を付ける。
+
 ## 1. キャンバスと余白
 
 - キャンバスは **32 x 32 px**。絵は **30 x 30 の安全領域**(外側1pxを空ける)の中に収める。
