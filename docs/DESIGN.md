@@ -333,6 +333,11 @@ Every app that works on files follows the same rules.
 * **Dialogs** come from `dialogs.rs` only: `NamePrompt` (Rename / New folder, 64 characters), `ConfirmAlert`, `SavePanel` (Save As, New, and
   Open mode with an extension filter), `ListPicker` (Open With), `UnsavedCard`. Apps keep one `Dialog<Tag>` and answer its `DialogOut`.
   Esc short closes a dialog; every dialog works with the mouse (buttons, rows, double click, wheel).
+* **Files shows a folder as icons or as a list** (View menu, Ctrl+1 / Ctrl+2; kept in `~/.local/share/harbour/files-view`, icons at first).
+  Icons are the desk's (`home::draw_file_tile`): cells of 72..76 px, 52 px high in a window and 45 px on the Cardputer Zero's screen (4 x 3),
+  the arrows move in four directions, there is no `..` (the arrow button at the left of the path row or Backspace goes up). The list has a
+  small folder or page, the name, the date and the size. The title is the folder's name (`App::window_title`). A folder that changes on disk
+  is read again within about a second. Going into a folder stays in the window; Open in New Window (desk only) gives it its own.
 * **Open with** (`AppAction::Open { app, path }`): Enter in Files opens by extension (txt md log -> Text Editor; png jpg bmp gif -> Images;
   csv -> Sheet; mp3 wav ogg flac m4a -> Music); anything else shows a toast that says why. Open With... lists the apps. A file that an app
   cannot read (binary, too large for the Text Editor) is refused with a reason, not shown garbled.

@@ -1665,7 +1665,7 @@ fn draw_triangle(c: &mut Canvas, x: i32, y: i32, right: bool, col: Color) {
 }
 
 /// Small folder glyph for list rows (9 x 8).
-fn draw_folder_glyph(c: &mut Canvas, x: i32, y: i32, col: Color) {
+pub(crate) fn draw_folder_glyph(c: &mut Canvas, x: i32, y: i32, col: Color) {
     ui::fill_rect(c, Rect::new(x, y, 4, 2), col);
     ui::fill_rect(c, Rect::new(x, y + 2, 10, 7), col);
 }
@@ -1682,6 +1682,24 @@ fn draw_icon(c: &mut Canvas, assets: &mut AssetStore, item: &Item, rect: Rect, p
     let _ = assets.blit_icon(c, key, rect, palette);
 }
 
+/// A file or folder as a tile of a folder window: the desk's icon and name, `w` px wide at (x, y).
+/// `dir` is a folder's icon key, None for a file. Drawn on `page`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_file_tile(c: &mut Canvas, assets: &mut AssetStore, fs: &FontSystem, tm: &ThemeManager, name: &str, dir: Option<&str>, (x, y, w): (i32, i32, i32), selected: bool, ink: Color) {
+    let r = Rect::new(x + (w - ICON as i32) / 2, y + 1, ICON, ICON);
+    if selected {
+        ui::fill_rect(c, Rect::new(r.x() - 1, r.y() - 1, ICON + 2, ICON + 2), tm.get_color("tile_sel_bg"));
+    }
+    match dir {
+        Some(k) => {
+            let _ = assets.blit_icon(c, assets.first_icon(&[k, "icons/Folder"]), r, icon_palette(tm));
+        }
+        None => crate::launcher::docicon::draw(c, assets, name, r, icon_palette(tm)),
+    }
+    let label = chrome::fit_display_text(fs, name, w);
+    fs.draw_display_text(c, x + (w - fs.measure_display_text(&label)) / 2, y + ICON as i32 + 1, &label, ink);
+}
+
 /// The theme writes dark ink on a lighter ground.
 fn dark_on_light(tm: &ThemeManager) -> bool {
     let lum = |c: Color| c.r as u32 * 299 + c.g as u32 * 587 + c.b as u32 * 114;
@@ -1689,12 +1707,12 @@ fn dark_on_light(tm: &ThemeManager) -> bool {
 }
 
 /// The icon of the folder at `path`: the user's own folders (also through a link to one) have theirs.
-fn dir_icon(path: &std::path::Path, own: &[(PathBuf, &'static str)]) -> &'static str {
+pub(crate) fn dir_icon(path: &std::path::Path, own: &[(PathBuf, &'static str)]) -> &'static str {
     let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     own.iter().find(|(p, _)| *p == real).map_or("icons/Folder", |(_, k)| k)
 }
 
-fn user_folders() -> Vec<(PathBuf, &'static str)> {
+pub(crate) fn user_folders() -> Vec<(PathBuf, &'static str)> {
     use crate::launcher::fileops::{user_dir, UserDir};
     [
         (UserDir::Desktop, "icons/Desktop"),

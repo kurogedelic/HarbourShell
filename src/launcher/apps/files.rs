@@ -1,8 +1,13 @@
 //! Files: a browser of the real filesystem, starting at `$HOME`, with the usual file operations.
 //!
-//! Enter / Right opens a folder, or a file in the app for its type (txt/md/log -> Text Editor,
+//! A folder shows as icons (the desk's own, arrows move in all four directions) or as a list with
+//! dates and sizes; the View menu or Ctrl+1 / Ctrl+2 switches, and the choice is kept. The window's
+//! title is the folder; the row under it has a button for the folder above, the path and the count.
+//! What changes in the folder shows by itself within a second or so.
+//!
+//! Enter (in the list also Right) opens a folder, or a file in the app for its type (txt/md/log -> Text Editor,
 //! png/jpg/bmp/gif -> Images, csv -> Sheet, wav/mp3/ogg... -> Music; anything else says why not).
-//! Backspace / Left goes up, Esc closes a dialog. The menu (Alt, or right click) has Open With,
+//! Backspace (in the list also Left) goes up, Esc closes a dialog. The menu (Alt, or right click) has Open With,
 //! New Folder, Rename, Copy, Cut, Paste, Delete, Info and Go to Trash; shortcuts: Ctrl+C / X / V copy, cut,
 //! paste, Ctrl+N new folder, Ctrl+I info, F2 rename, Delete key delete. Delete moves to the Trash
 //! (`~/.local/share/Trash`) after a confirmation whose default is Cancel; only things already in the
@@ -13,6 +18,7 @@
 //! scrolls, the scroll bar works.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::keys::{Keycode, Mod};
 use crate::gfx::Rect;
@@ -24,6 +30,7 @@ use crate::grid;
 use crate::launcher::app::{AppAction, Ctx, LauncherApp};
 use crate::launcher::dialogs::{Dialog, DialogKind, DialogOut, ListPicker};
 use crate::launcher::fileops;
+use crate::launcher::home;
 use crate::launcher::widgets;
 use crate::launcher::widgets::{contains, MenuItem, PointerEvent, SbPart, ScrollBar};
 use crate::platform::keys::arrow_alias;
@@ -34,9 +41,45 @@ pub struct Entry {
     pub name: String,
     pub is_dir: bool,
     pub size: u64,
-    /// The synthetic ".." row.
+    /// The synthetic ".." row (list view only).
     pub parent: bool,
+    pub modified: Option<SystemTime>,
+    /// A folder's icon.
+    pub icon: &'static str,
 }
+
+impl Entry {
+    fn up() -> Entry {
+        Entry { name: "..".into(), is_dir: true, size: 0, parent: true, modified: None, icon: "icons/Folder" }
+    }
+}
+
+/// How a folder is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Icons,
+    List,
+}
+
+/// The view last chosen, kept in one small file for every window and the next start.
+fn view_file() -> PathBuf {
+    std::env::var_os("HARBOUR_DATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/harbour")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("files-view")
+}
+
+fn load_view(p: &Path) -> View {
+    match std::fs::read_to_string(p) {
+        Ok(t) if t.trim() == "list" => View::List,
+        _ => View::Icons,
+    }
+}
+
+/// Icon view: the widest cell (the desk's), and the narrowest (four in a row on the Cardputer Zero).
+const CELL_W: i32 = 76;
+const CELL_MIN: i32 = 72;
 
 /// What a dialog is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,11 +131,17 @@ pub struct Files {
     hover: Option<usize>,
     sb_drag: bool,
     info: Option<InfoCard>,
+    view: View,
+    /// Where the view is remembered (None: it is not).
+    view_file: Option<PathBuf>,
+    /// The folder's modification time when it was read, and when that was last looked at.
+    stamp: Option<SystemTime>,
+    looked: Instant,
 }
 
 pub fn make() -> Box<dyn LauncherApp> {
     let home = std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(|| PathBuf::from("/"));
-    Box::new(Files::new(home))
+    Box::new(Files::at(home))
 }
 
 /// 1234 -> "1.2 KB". Whole bytes below 1 KB, one decimal below 10, then none.
@@ -124,8 +173,9 @@ pub fn sort_entries(v: &mut [Entry]) {
     });
 }
 
-fn read_dir(dir: &Path, hidden: bool) -> Result<Vec<Entry>, String> {
+fn read_dir(dir: &Path, hidden: bool, up: bool) -> Result<Vec<Entry>, String> {
     let rd = std::fs::read_dir(dir).map_err(|e| e.kind().to_string())?;
+    let own = home::user_folders();
     let mut v: Vec<Entry> = rd
         .flatten()
         .filter_map(|e| {
@@ -134,11 +184,12 @@ fn read_dir(dir: &Path, hidden: bool) -> Result<Vec<Entry>, String> {
                 return None;
             }
             let md = std::fs::metadata(e.path()).or_else(|_| e.metadata()).ok()?;
-            Some(Entry { name, is_dir: md.is_dir(), size: md.len(), parent: false })
+            let icon = if md.is_dir() { home::dir_icon(&e.path(), &own) } else { "icons/File" };
+            Some(Entry { name, is_dir: md.is_dir(), size: md.len(), parent: false, modified: md.modified().ok(), icon })
         })
         .collect();
-    if dir.parent().is_some() {
-        v.push(Entry { name: "..".into(), is_dir: true, size: 0, parent: true });
+    if up && dir.parent().is_some() {
+        v.push(Entry::up());
     }
     sort_entries(&mut v);
     Ok(v)
@@ -181,13 +232,79 @@ fn list_bottom() -> i32 {
 }
 impl Files {
     pub fn new(dir: PathBuf) -> Self {
-        let mut f = Files { modal: None, clip: None, trash: fileops::trash_dir(), dir, entries: vec![], cursor: 0, scroll: 0, hidden: false, error: None, hover: None, sb_drag: false, info: None };
+        let mut f = Files { view: View::List, view_file: None, stamp: None, looked: Instant::now(), modal: None, clip: None, trash: fileops::trash_dir(), dir, entries: vec![], cursor: 0, scroll: 0, hidden: false, error: None, hover: None, sb_drag: false, info: None };
         f.reload(None);
         f
     }
 
+    /// The folder in the view the user last chose.
+    pub fn at(dir: PathBuf) -> Self {
+        let file = view_file();
+        let mut f = Self::new(dir);
+        f.view = load_view(&file);
+        f.view_file = Some(file);
+        f.reload(None);
+        f
+    }
+
+    fn set_view(&mut self, v: View) {
+        if v == self.view {
+            return;
+        }
+        let name = self.selected().map(|(e, _)| e.name);
+        self.view = v;
+        self.hover = None;
+        self.reload(name.as_deref());
+        if let Some(p) = &self.view_file {
+            let _ = p.parent().map(std::fs::create_dir_all);
+            if let Err(e) = std::fs::write(p, if v == View::List { "list\n" } else { "icons\n" }) {
+                eprintln!("[files] {}: {e}", p.display());
+            }
+        }
+    }
+
+    fn folder_time(&self) -> Option<SystemTime> {
+        std::fs::metadata(&self.dir).and_then(|m| m.modified()).ok()
+    }
+
+    /// Entries in a row: one in the list, as many cells as fit as icons.
+    fn per_row(&self) -> usize {
+        if self.view == View::List { 1 } else { (list_w() / CELL_MIN).max(1) as usize }
+    }
+    fn row_h(&self) -> i32 {
+        match self.view {
+            View::List => grid::ROW_H,
+            // Three rows on the Cardputer Zero's screen, the desk's own spacing in a window.
+            View::Icons => if roomy() { 52 } else { 45 },
+        }
+    }
+    fn rows(&self) -> usize {
+        self.entries.len().div_ceil(self.per_row())
+    }
+    /// Whole rows in view.
+    fn shown_rows(&self) -> usize {
+        if self.view == View::List { visible() } else { ((list_bottom() - list_y()) / self.row_h()).max(1) as usize }
+    }
+    /// The cell of entry `i` (which may lie outside the view).
+    fn cell(&self, i: usize) -> Rect {
+        let per = self.per_row();
+        let y = list_y() + ((i / per) as i32 - self.scroll as i32) * self.row_h();
+        if self.view == View::List {
+            return Rect::new(list_x(), y, list_w() as u32, grid::ROW_H as u32);
+        }
+        let step = list_w() / per as i32;
+        let w = step.min(CELL_W);
+        Rect::new(list_x() + (i % per) as i32 * step + (step - w) / 2, y, w as u32, self.row_h() as u32)
+    }
+
+    /// The button for the folder above, at the left of the path row.
+    fn up_button(&self) -> Option<Rect> {
+        self.dir.parent().map(|_| Rect::new(list_x(), path_y(), 20, grid::ROW_H as u32))
+    }
+
     fn reload(&mut self, select: Option<&str>) {
-        match read_dir(&self.dir, self.hidden) {
+        self.stamp = self.folder_time();
+        match read_dir(&self.dir, self.hidden, self.view == View::List) {
             Ok(v) => {
                 self.entries = v;
                 self.error = None;
@@ -195,8 +312,8 @@ impl Files {
             Err(e) => {
                 self.entries.clear();
                 self.error = Some(e);
-                if self.dir.parent().is_some() {
-                    self.entries.push(Entry { name: "..".into(), is_dir: true, size: 0, parent: true });
+                if self.view == View::List && self.dir.parent().is_some() {
+                    self.entries.push(Entry::up());
                 }
             }
         }
@@ -206,7 +323,7 @@ impl Files {
     }
 
     fn follow(&mut self) {
-        self.scroll = widgets::follow_scroll(self.cursor, self.scroll, visible(), self.entries.len());
+        self.scroll = widgets::follow_scroll(self.cursor / self.per_row(), self.scroll, self.shown_rows(), self.rows());
     }
 
     fn up(&mut self) {
@@ -468,12 +585,9 @@ impl Files {
     }
 
     fn row_at(&self, x: i32, y: i32) -> Option<usize> {
-        let r = Rect::new(list_x(), list_y(), list_w() as u32, (visible() as i32 * grid::ROW_H) as u32);
-        if !contains(r, x, y) {
-            return None;
-        }
-        let i = self.scroll + ((y - list_y()) / grid::ROW_H) as usize;
-        (i < self.entries.len()).then_some(i)
+        let per = self.per_row();
+        let first = self.scroll * per;
+        (first..self.entries.len().min(first + self.shown_rows() * per)).find(|&i| contains(self.cell(i), x, y))
     }
 
     fn scrollbar(&self) -> ScrollBar {
@@ -481,7 +595,15 @@ impl Files {
         // 16 px cell short of the window's corner, where the resize mark is.
         let (top, bottom) = if roomy() { (path_y(), list_bottom() - grid::ROW_H) } else { (list_y(), list_bottom()) };
         let r = Rect::new(bar_x(), top, grid::scroll_w() as u32, (bottom - top) as u32);
-        ScrollBar::new(r, self.entries.len(), visible(), self.scroll)
+        ScrollBar::new(r, self.rows(), self.shown_rows(), self.scroll)
+    }
+
+    /// Up or down by rows, staying in the column; past the end, the last row.
+    fn move_row(&mut self, delta: isize) {
+        let per = self.per_row() as isize;
+        let (row, col) = (self.cursor as isize / per, self.cursor as isize % per);
+        let to = (row + delta).clamp(0, self.rows().saturating_sub(1) as isize);
+        self.move_cursor(to * per + col - self.cursor as isize);
     }
 
     fn move_cursor(&mut self, delta: isize) {
@@ -504,8 +626,9 @@ impl LauncherApp for Files {
         let k = |a: &str, b: &str| (a.to_string(), b.to_string());
         vec![
             k("Up / Down", "Move the selection"),
-            k("Return / Right", "Open"),
-            k("Backspace / Left", "Go up"),
+            k("Return", "Open"),
+            k("Backspace", "Go up"),
+            k("Ctrl+1 / 2", "Icons / list"),
             k("F2", "Rename"),
             k("Ctrl+C / X / V", "Copy / cut / paste"),
             k("Ctrl+N", "New Folder..."),
@@ -516,6 +639,28 @@ impl LauncherApp for Files {
 
     fn title(&self) -> String {
         crate::launcher::i18n::app_name("files")
+    }
+
+    fn window_title(&self) -> String {
+        if Some(&self.dir) == self.trash_files().as_ref() {
+            return crate::launcher::i18n::tr("Trash").to_string();
+        }
+        self.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into())
+    }
+
+    /// Look at the folder now and then: what other apps put there or took away shows by itself.
+    fn tick(&mut self, _ctx: &Ctx) -> bool {
+        if self.looked.elapsed() < Duration::from_secs(1) || self.modal.is_some() || self.info.is_some() || self.sb_drag {
+            return false;
+        }
+        self.looked = Instant::now();
+        if self.folder_time() == self.stamp {
+            return false;
+        }
+        let (name, scroll) = (self.selected().map(|(e, _)| e.name), self.scroll);
+        self.refresh(name.as_deref());
+        self.scroll = scroll.min(self.rows().saturating_sub(self.shown_rows()));
+        true
     }
 
     fn describe(&self) -> String {
@@ -549,6 +694,8 @@ impl LauncherApp for Files {
             v.push(MenuItem::new("open", if e.is_dir { "Open folder" } else { "Open" }));
             if !e.is_dir {
                 v.push(MenuItem::new("with", "Open With..."));
+            } else if roomy() {
+                v.push(MenuItem::new("newwin", "Open in New Window"));
             }
             v.push(MenuItem::new("rename", "Rename..."));
             v.push(MenuItem::new("copy", "Copy"));
@@ -568,6 +715,7 @@ impl LauncherApp for Files {
             v.push(MenuItem::new("empty", "Empty Trash..."));
         }
         v.push(MenuItem::new("newdir", "New Folder..."));
+        v.push(MenuItem::new("view", if self.view == View::Icons { "View as List" } else { "View as Icons" }));
         v.push(MenuItem::new("hidden", if self.hidden { "Hide hidden files" } else { "Show hidden files" }));
         v.push(MenuItem::new("home", "Go Home"));
         v.push(MenuItem::new("trash", "Go to Trash"));
@@ -579,14 +727,20 @@ impl LauncherApp for Files {
         if self.modal.is_some() || self.info.is_some() {
             return Some(Vec::new());
         }
-        if let Some(i) = self.row_at(x, y) {
+        let at = self.row_at(x, y);
+        if let Some(i) = at {
             self.cursor = i;
         }
         let mut v = Vec::new();
-        if self.selected().is_some() {
+        // Between the icons the menu is the folder's own.
+        if self.selected().is_some() && (at.is_some() || self.view == View::List) {
+            v.push(MenuItem::new("open", "Open"));
+            if self.selected().is_some_and(|(e, _)| !e.is_dir) {
+                v.push(MenuItem::new("with", "Open With..."));
+            } else if roomy() {
+                v.push(MenuItem::new("newwin", "Open in New Window"));
+            }
             v.extend([
-                MenuItem::new("open", "Open"),
-                MenuItem::new("with", "Open With..."),
                 MenuItem::new("rename", "Rename..."),
                 MenuItem::new("delete", "Delete..."),
                 MenuItem::new("info", "Info..."),
@@ -606,6 +760,8 @@ impl LauncherApp for Files {
     fn open_path(&mut self, path: &Path) -> Result<(), String> {
         let dir = if path.is_dir() { path } else { path.parent().ok_or("No folder")? };
         self.dir = dir.to_path_buf();
+        self.modal = None;
+        self.info = None;
         let name = if path.is_dir() { None } else { path.file_name().map(|n| n.to_string_lossy().into_owned()) };
         self.reload(name.as_deref());
         Ok(())
@@ -615,6 +771,12 @@ impl LauncherApp for Files {
         match id {
             "open" => return self.open(),
             "with" => self.ask_open_with(),
+            "newwin" => {
+                if let Some((_, path)) = self.selected().filter(|(e, _)| e.is_dir) {
+                    return AppAction::Open { app: None, path };
+                }
+            }
+            "view" => self.set_view(if self.view == View::Icons { View::List } else { View::Icons }),
             "rename" => self.ask_rename(),
             "delete" => self.ask_delete(),
             "restore" => return self.restore(),
@@ -674,6 +836,8 @@ impl LauncherApp for Files {
                 Keycode::V => return self.paste(),
                 Keycode::N => self.ask_new_folder(),
                 Keycode::O => self.ask_open_with(),
+                Keycode::Num1 => self.set_view(View::Icons),
+                Keycode::Num2 => self.set_view(View::List),
                 _ => {}
             }
             return AppAction::None;
@@ -682,10 +846,12 @@ impl LauncherApp for Files {
             Keycode::F2 => self.ask_rename(),
             Keycode::Delete => self.ask_delete(),
             Keycode::Escape => return AppAction::Quit,
-            Keycode::Up => self.move_cursor(-1),
-            Keycode::Down => self.move_cursor(1),
-            Keycode::PageUp => self.move_cursor(-(visible() as isize)),
-            Keycode::PageDown => self.move_cursor(visible() as isize),
+            Keycode::Up => self.move_row(-1),
+            Keycode::Down => self.move_row(1),
+            Keycode::PageUp => self.move_row(-(self.shown_rows() as isize)),
+            Keycode::PageDown => self.move_row(self.shown_rows() as isize),
+            Keycode::Left if self.view == View::Icons => self.move_cursor(-1),
+            Keycode::Right if self.view == View::Icons => self.move_cursor(1),
             Keycode::Home => self.move_cursor(-(self.cursor as isize)),
             Keycode::End => self.move_cursor(self.entries.len() as isize),
             Keycode::Left | Keycode::Backspace => self.up(),
@@ -725,19 +891,21 @@ impl LauncherApp for Files {
         match ev {
             PointerEvent::Move { x, y } => self.hover = self.row_at(x, y),
             PointerEvent::Wheel { dy, .. } => {
-                let max = self.entries.len().saturating_sub(visible());
+                let max = self.rows().saturating_sub(self.shown_rows());
                 self.scroll = if dy > 0 { self.scroll.saturating_sub(1) } else { (self.scroll + 1).min(max) };
             }
             PointerEvent::Down { x, y, button: 0, clicks } => {
                 let sb = self.scrollbar();
                 match sb.hit(x, y) {
                     Some(SbPart::Up) => self.scroll = self.scroll.saturating_sub(1),
-                    Some(SbPart::Down) => self.scroll = (self.scroll + 1).min(self.entries.len().saturating_sub(visible())),
-                    Some(SbPart::PageUp) => self.scroll = self.scroll.saturating_sub(visible()),
-                    Some(SbPart::PageDown) => self.scroll = (self.scroll + visible()).min(self.entries.len().saturating_sub(visible())),
+                    Some(SbPart::Down) => self.scroll = (self.scroll + 1).min(self.rows().saturating_sub(self.shown_rows())),
+                    Some(SbPart::PageUp) => self.scroll = self.scroll.saturating_sub(self.shown_rows()),
+                    Some(SbPart::PageDown) => self.scroll = (self.scroll + self.shown_rows()).min(self.rows().saturating_sub(self.shown_rows())),
                     Some(SbPart::Thumb) => self.sb_drag = true,
                     None => {
-                        if let Some(i) = self.row_at(x, y) {
+                        if self.up_button().is_some_and(|b| contains(b, x, y)) {
+                            self.up();
+                        } else if let Some(i) = self.row_at(x, y) {
                             self.cursor = i;
                             if clicks >= 2 {
                                 return self.open();
@@ -753,7 +921,9 @@ impl LauncherApp for Files {
         AppAction::None
     }
 
-    fn draw(&mut self, c: &mut Canvas, _assets: &mut AssetStore, ctx: &Ctx) {
+    fn draw(&mut self, c: &mut Canvas, assets: &mut AssetStore, ctx: &Ctx) {
+        // The window may have been resized since the last key: other cells to a row, other rows in view.
+        self.scroll = self.scroll.min(self.rows().saturating_sub(self.shown_rows()));
         let (tm, fs) = (ctx.tm, ctx.fs);
         let ink = tm.get_color("foreground");
         let paper = tm.get_color("widget_face_active");
@@ -766,18 +936,36 @@ impl LauncherApp for Files {
         // Path bar, boxed, with a rule under it.
         let bar = Rect::new(list_x(), path_y(), list_w() as u32, grid::ROW_H as u32);
         ui::fill_rect(c, bar, alt);
-        let mut path_w = list_w() - 12;
+        // The folder above: an arrow in a cell of its own.
+        let px = match self.up_button() {
+            Some(b) => {
+                for i in 0..5 {
+                    ui::fill_rect(c, Rect::new(b.x() + 10 - i, b.y() + 4 + i, (2 * i + 1) as u32, 1), ink);
+                }
+                ui::fill_rect(c, Rect::new(b.x() + 9, b.y() + 9, 3, 3), ink);
+                ui::fill_rect(c, Rect::new(b.right() - 1, b.y(), 1, b.height()), line);
+                b.right() + 5
+            }
+            None => bar.x() + 6,
+        };
+        let mut path_w = bar.right() - px - 6;
         if let Some((p, cut)) = &self.clip {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let tag = chrome::fit_text(fs, &format!("{}: {name}", crate::launcher::i18n::tr(if *cut { "Cut" } else { "Copy" })), 96);
             let w = fs.measure_text(&tag);
             fs.draw_text(c, bar.right() - w - 6, bar.y() + 1, &tag, faint);
             path_w -= w + 8;
+        } else if self.error.is_none() {
+            let n = self.entries.iter().filter(|e| !e.parent).count();
+            let count = crate::launcher::i18n::tr_s(&if n == 1 { "1 item".to_string() } else { format!("{n} items") });
+            let w = fs.measure_text(&count);
+            fs.draw_text(c, bar.right() - w - 6, bar.y() + 1, &count, faint);
+            path_w -= w + 8;
         }
         // "~/Documents/work": the home folder short, and the end of a long path kept (the folder
         // you are in matters more than where it starts).
         let shown = chrome::fit_text_end(fs, &crate::launcher::fileops::tilde(&self.dir), path_w);
-        fs.draw_text(c, bar.x() + 6, bar.y() + 1, &shown, ink);
+        fs.draw_text(c, px, bar.y() + 1, &shown, ink);
         widgets::draw_row_rule(c, tm, bar);
         ui::draw_rect(c, bar, line);
 
@@ -790,25 +978,39 @@ impl LauncherApp for Files {
             let row = if self.entries.is_empty() { 0 } else { 1 };
             fs.draw_text(c, area.x() + 20, widgets::text_origin(area.y() + row * grid::ROW_H, grid::ROW_H), &msg, faint);
         }
-        for (n, e) in self.entries.iter().enumerate().skip(self.scroll).take(visible()) {
-            let y = list_y() + (n - self.scroll) as i32 * grid::ROW_H;
-            let row = Rect::new(list_x(), y, list_w() as u32, grid::ROW_H as u32);
+        let per = self.per_row();
+        for (n, e) in self.entries.iter().enumerate().skip(self.scroll * per).take(self.shown_rows() * per) {
+            let row = self.cell(n);
             let sel = n == self.cursor;
+            if self.view == View::Icons {
+                let col = if e.name.starts_with('.') { faint } else { ink };
+                home::draw_file_tile(c, assets, fs, tm, &e.name, e.is_dir.then_some(e.icon), (row.x() + 2, row.y(), row.width() as i32 - 4), sel, col);
+                continue;
+            }
             if sel {
                 widgets::draw_row_plate(c, tm, row);
             } else if Some(n) == self.hover {
                 ui::fill_rect(c, row, soft);
             }
             let fg = if sel { widgets::selection(tm).fg } else if e.name.starts_with('.') && !e.parent { faint } else { ink };
-            // Folder marker: a filled square for folders, none for files.
+            // A small folder, or a small page with its corner cut.
             if e.is_dir {
-                ui::fill_rect(c, Rect::new(row.x() + 6, row.y() + 5, 8, 6), fg);
+                home::draw_folder_glyph(c, row.x() + 5, row.y() + 3, fg);
+            } else {
+                let (x, y) = (row.x() + 6, row.y() + 3);
+                for (dx, dy, w, h) in [(0, 0, 6, 1), (0, 0, 1, 10), (0, 9, 8, 1), (7, 2, 1, 8), (6, 1, 1, 1), (5, 0, 1, 3), (5, 2, 3, 1)] {
+                    ui::fill_rect(c, Rect::new(x + dx, y + dy, w, h), fg);
+                }
             }
             let size = if e.is_dir { String::new() } else { format_size(e.size) };
             let sw = fs.measure_text(&size);
-            let name = chrome::fit_text(fs, &e.name, list_w() - 22 - sw - 12);
+            // Name, date, size: the date and the size each in a column of their own.
+            let date = e.modified.map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d").to_string()).unwrap_or_default();
+            let date_x = row.right() - 6 - fs.measure_text("1023 MB") - 12 - fs.measure_text("2026-12-22");
+            let name = chrome::fit_text(fs, &e.name, date_x - row.x() - 28);
             let ty = widgets::text_origin(row.y(), row.height() as i32);
             fs.draw_text(c, row.x() + 20, ty, &name, fg);
+            fs.draw_text(c, date_x, ty, &date, if sel { fg } else { faint });
             fs.draw_text(c, row.right() - sw - 6, ty, &size, if sel { fg } else { faint });
             widgets::draw_row_rule(c, tm, row);
         }
@@ -899,7 +1101,7 @@ mod tests {
     use super::*;
 
     fn e(name: &str, dir: bool) -> Entry {
-        Entry { name: name.into(), is_dir: dir, size: 0, parent: false }
+        Entry { name: name.into(), is_dir: dir, size: 0, parent: false, modified: None, icon: "icons/Folder" }
     }
 
     #[test]
@@ -916,7 +1118,7 @@ mod tests {
     #[test]
     fn folders_sort_before_files_case_insensitively() {
         let mut v = vec![e("b.txt", false), e("Zed", true), e("a.txt", false), e("apple", true)];
-        v.push(Entry { name: "..".into(), is_dir: true, size: 0, parent: true });
+        v.push(Entry::up());
         sort_entries(&mut v);
         let names: Vec<_> = v.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["..", "apple", "Zed", "a.txt", "b.txt"]);
@@ -1242,6 +1444,67 @@ mod tests {
         std::fs::write(base.join("work").join(&long), "x").unwrap();
         f.reload(None);
         assert_eq!(f.entries[1].name, long);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn icons_move_in_four_directions_and_the_view_is_kept() {
+        let (base, _) = sandbox("icons");
+        for i in 0..10 {
+            std::fs::write(base.join("work").join(format!("f{i}.txt")), "x").unwrap();
+        }
+        let file = base.join("data/files-view");
+        assert_eq!(load_view(&file), View::Icons, "icons unless the list was chosen");
+        let mut f = Files::new(base.join("work"));
+        f.view_file = Some(file.clone());
+        f.set_view(View::Icons);
+        assert!(f.entries.iter().all(|e| !e.parent), "no .. among the icons");
+        let per = f.per_row();
+        assert_eq!((per, f.rows(), f.shown_rows()), (4, 3, 3), "the Cardputer Zero's screen");
+        f.move_cursor(1);
+        f.move_row(1);
+        assert_eq!(f.cursor, 5);
+        f.move_row(1);
+        assert_eq!(f.cursor, 9);
+        f.move_row(1);
+        assert_eq!(f.cursor, 9, "the last row is the end");
+        // What is drawn in a cell is what a click there hits.
+        for i in 0..10 {
+            let r = f.cell(i);
+            assert_eq!(f.row_at(r.x() + 36, r.y() + 20), Some(i));
+        }
+        f.set_view(View::List);
+        assert_eq!(f.entries[f.cursor].name, "f9.txt", "the selection stays");
+        assert_eq!(load_view(&file), View::List);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn what_changes_in_the_folder_shows_by_itself() {
+        let fs = crate::font::FontSystem::new();
+        let tm = crate::theme::ThemeManager::new(crate::theme::Theme::load_from_yaml("assets/themes/theme-paper.yaml").unwrap());
+        let sys = crate::system::mock::MockBackend::new();
+        let ctx = Ctx { fs: &fs, tm: &tm, sys: &sys, now: chrono::Local::now() };
+        let (base, mut f) = sandbox("watch");
+        std::fs::write(base.join("work/b.txt"), "x").unwrap();
+        f.reload(Some("b.txt"));
+        std::fs::write(base.join("work/a.txt"), "x").unwrap();
+        // As if read long ago (a file system may keep whole seconds only).
+        f.stamp = Some(SystemTime::UNIX_EPOCH);
+        assert!(!f.tick(&ctx), "not on every frame");
+        f.looked = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+        assert!(f.tick(&ctx));
+        assert_eq!(f.entries.len(), 3);
+        assert_eq!(f.entries[f.cursor].name, "b.txt", "the selection stays on its file");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_window_is_named_after_the_folder() {
+        let (base, mut f) = sandbox("title");
+        assert_eq!(f.window_title(), "work");
+        f.dir = PathBuf::from("/");
+        assert_eq!(f.window_title(), "/");
         let _ = std::fs::remove_dir_all(&base);
     }
 

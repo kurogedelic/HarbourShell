@@ -53,6 +53,11 @@ pub trait LauncherApp {
     /// Shown in the window title.
     fn title(&self) -> String;
 
+    /// The title bar's text, when it says more than the app's name (Files: the folder shown).
+    fn window_title(&self) -> String {
+        self.title()
+    }
+
     /// App-specific menu entries; the host appends "Quit".
     fn menu(&self) -> Vec<MenuItem> {
         Vec::new()

@@ -2355,6 +2355,16 @@ fn main() -> Result<(), String> {
         }
         // A file another app wants opened ("Open With" in Files, Edit in Paint in Images...).
         let open_req = OPEN_REQ.lock().unwrap().take();
+        // A folder (Files > Open in New Window): its own window, or the one it already has.
+        let open_req = match open_req {
+            Some((None, path)) if path.is_dir() => {
+                desk_to_home(&mut desk, &mut fid, &mut screen, &mut prev_home);
+                open_desk_path(path, &mut screen, &mut pending_desk_key);
+                dirty = true;
+                None
+            }
+            r => r,
+        };
         if let Some((app, path)) = open_req {
             let name = app.or_else(|| fileops::open_kind(&path).map(|k| k.app_name().to_string()));
             let say = |t: String| Toast { text: t, fraction: None, until: Instant::now() + Duration::from_secs(3) };
@@ -2884,6 +2894,10 @@ fn main() -> Result<(), String> {
                             screen = inc;
                             fid = Some(id);
                         }
+                        // A folder's window may show another folder by now: back to the one asked for.
+                        if let (Some(dir), Screen::App(a)) = (key.as_deref().and_then(|k| k.strip_prefix("dir:")), &mut screen) {
+                            let _ = a.open_path(Path::new(dir));
+                        }
                     }
                     force_full = true;
                     dirty = true;
@@ -3077,6 +3091,7 @@ fn main() -> Result<(), String> {
                     Screen::Snake => format!("Snake - {}", snake.footer_text()),
                     Screen::Editor => fit_title(&fs, &editor_title(&note_path, editor.is_dirty())),
                     Screen::Terminal(_) => harbour_shell::launcher::i18n::app_name("terminal"),
+                    Screen::App(a) if desk.is_none() => fit_title(&fs, &a.window_title()),
                     Screen::App(a) => fit_title(&fs, &a.title()),
                 } };
                 if desk.is_some() {
@@ -3084,7 +3099,11 @@ fn main() -> Result<(), String> {
                     desk_status = Some((st.clone(), context.clone()));
                     if !desk_home && !hidden {
                         let hover = desk.as_ref().zip(fid).is_some_and(|(d, f)| harbour_shell::launcher::desk::on_close_box(d, f, dcur.0, dcur.1));
-                        draw_title_bar(&mut canvas, &fs, &tm, &context, true, hover);
+                        let title = match &screen {
+                            Screen::App(a) => fit_title(&fs, &a.window_title()),
+                            _ => context.clone(),
+                        };
+                        draw_title_bar(&mut canvas, &fs, &tm, &title, true, hover);
                     }
                 } else {
                     chrome::draw_menu_bar(&mut canvas, &mut assets, &fs, &tm, &context, &st);
@@ -3679,7 +3698,7 @@ fn menu_at_pointer(mut m: harbour_shell::launcher::widgets::AppMenu, on_desk: bo
 fn open_desk_path(path: PathBuf, screen: &mut Screen, pending_desk_key: &mut Option<String>) {
     if path.is_dir() {
         *pending_desk_key = Some(format!("dir:{}", path.display()));
-        *screen = Screen::App(Box::new(harbour_shell::launcher::apps::files::Files::new(path)));
+        *screen = Screen::App(Box::new(harbour_shell::launcher::apps::files::Files::at(path)));
     } else {
         *OPEN_REQ.lock().unwrap() = Some((None, path));
     }
@@ -3933,7 +3952,7 @@ fn draw_back_window(
         Screen::Snake => "Snake".to_string(),
         Screen::Editor => harbour_shell::launcher::i18n::app_name("texteditor"),
         Screen::Terminal(_) => harbour_shell::launcher::i18n::app_name("terminal"),
-        Screen::App(a) => fit_title(fs, &a.title()),
+        Screen::App(a) => fit_title(fs, &a.window_title()),
     };
     let _ = bar_style;
     draw_title_bar(c, fs, tm, &title, false, close_hover);
@@ -4565,7 +4584,7 @@ fn open_menu(screen: &Screen, home: &Home, agent: Option<&AgentApp>) -> harbour_
 /// Which heading of a desk's menu strip an app menu entry sits under, by its id.
 fn menu_heading(id: &str) -> &'static str {
     match id {
-        "new" | "newdir" | "open" | "openlink" | "save" | "saveas" | "export" | "gcode" | "write" | "rename" | "trash" | "restore" | "install_pkg" | "saved" | "info" => "File",
+        "new" | "newdir" | "newwin" | "open" | "openlink" | "save" | "saveas" | "export" | "gcode" | "write" | "rename" | "trash" | "restore" | "install_pkg" | "saved" | "info" => "File",
         "undo" | "redo" | "cut" | "copy" | "paste" | "selall" | "find" | "search" | "edit" | "clear" | "add" | "remove" | "delete" => "Edit",
         "view" | "grid" | "max" | "zin" | "zout" | "z1" | "z2" | "z4" | "toolbar" | "hidden" | "reset" | "refresh" | "reload" | "size" | "mode" | "home" | "paper" | "pattern" | "invert" | "mono" | "filled" | "presets"
         | "input_view" | "wifi_view" => "View",

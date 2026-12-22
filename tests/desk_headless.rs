@@ -172,6 +172,24 @@ fn files_of_the_desk_folder_stand_on_the_desk_and_open() {
 }
 
 #[test]
+fn a_folder_opens_in_a_new_window_from_files() {
+    // Right click on the first icon, then the second entry: a window for that folder. Asked for a
+    // second time it is the same window.
+    run_seeded(
+        "files-new-window",
+        "800x480",
+        "wait:1500,goto:Stuff,Return,wait:900,expect:screen=files&windows=1,\
+         rclick:50:70,wait:200,Down,Return,wait:900,expect:screen=files&windows=2,\
+         click:300:440,wait:200,goto:Stuff,Return,wait:900,expect:screen=files&windows=2,\
+         rclick:50:70,wait:200,Down,Return,wait:900,expect:screen=files&windows=2",
+        None,
+        &|d| {
+            std::fs::create_dir_all(d.join("desktop").join("Stuff").join("Inner")).unwrap();
+        },
+    );
+}
+
+#[test]
 fn a_desk_file_opened_into_an_app_with_unsaved_work_asks_first() {
     // Sheet holds an unsaved number while other.csv is opened from the desk: the window comes to the
     // front with "Save changes?". Esc keeps the sheet; D (Don't Save) then opens the file.
