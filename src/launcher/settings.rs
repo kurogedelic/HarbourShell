@@ -19,7 +19,7 @@ use crate::gfx::Canvas;
 use crate::chrome;
 use crate::dither::{self, Pattern};
 use crate::launcher::widgets::{self, BtnState, Dropdown, SbPart, ScrollBar};
-use crate::grid::SCROLL_W;
+use crate::grid::scroll_w;
 use crate::font::FontSystem;
 use crate::launcher::agent::{config as agent_config, history as agent_history};
 use crate::launcher::i18n;
@@ -42,19 +42,107 @@ pub const AUTO_LOCK_TIMES: [i64; 4] = [0, 60, 300, 900];
 pub const LOCK_STYLES: [&str; 4] = ["Wall clock", "World Clock", "ASCII art", "7-segment"];
 /// Status bar colours (index = `harbour_statusbar`).
 const BAR_STYLES: [&str; 3] = ["Default", "Black", "White"];
-/// Colour themes (index = `harbour_theme` in config.json).
-///
-/// Classic Color is a light System 7-inspired multicolour experiment: still the five-tone shell
-/// pipeline (icons stay 3-tone tinted), with teal/lavender mids. A true multi-hue desktop would
-/// need icon layers and more widget roles — leave that for a later pass.
-pub const THEMES: [(&str, &str); 6] = [
+/// The Classic palettes (index = `harbour_theme` in config.json).
+pub const THEMES: [(&str, &str); 5] = [
     ("Amber", "assets/themes/theme-black.yaml"),
     ("Sky", "assets/themes/theme-paper.yaml"),
     ("Mobile", "assets/themes/theme-mobile.yaml"),
     ("Terminal", "assets/themes/theme-terminal.yaml"),
     ("Platinum", "assets/themes/theme-platinum.yaml"),
-    ("Classic Color", "assets/themes/theme-classic.yaml"),
 ];
+
+/// The two appearances (index = `harbour_appearance`): Multicolor (light grey windows, the desk in a
+/// colour of the user's choice) and Classic (one five-tone palette for everything, with Invert).
+pub const APPEARANCES: [&str; 2] = ["Multicolor", "Classic"];
+pub const MULTICOLOR: i64 = 0;
+pub const CLASSIC: i64 = 1;
+const MULTICOLOR_THEME: &str = "assets/themes/theme-multicolor.yaml";
+/// Multicolor's desk colours (index = `harbour_desk_color`; new ones go at the end).
+pub const DESK_COLOURS: [(&str, &str); 10] = [
+    ("Lavender", "#9999CC"),
+    ("Sky blue", "#99CCEE"),
+    ("Teal", "#77AAAA"),
+    ("Green", "#99BB88"),
+    ("Sand", "#D8C8A0"),
+    ("Pink", "#DDAABB"),
+    ("Gray", "#BBBBBB"),
+    ("Slate", "#556677"),
+    ("Navy", "#2A3A66"),
+    ("Black", "#202020"),
+];
+
+/// The appearance in use. Without a choice it is Multicolor, except where a palette was chosen before
+/// there were appearances: that one stays.
+pub fn appearance(cfg: &Config) -> i64 {
+    match cfg.get_int("harbour_appearance", -1) {
+        v @ (MULTICOLOR | CLASSIC) => v,
+        _ if (0..THEMES.len() as i64).contains(&cfg.get_int("harbour_theme", -1)) => CLASSIC,
+        _ => MULTICOLOR,
+    }
+}
+
+/// The theme file for the settings in `cfg` (relative to Harbour's folder).
+pub fn theme_file(cfg: &Config) -> String {
+    if panel_theme().is_none() && appearance(cfg) == MULTICOLOR {
+        return MULTICOLOR_THEME.into();
+    }
+    theme_path(cfg.get_int("harbour_theme", 0), cfg.get_int("harbour_theme_invert", 0) == 1)
+}
+
+/// The theme for the settings in `cfg`, with the desk in the chosen colour.
+pub fn load_theme(cfg: &Config) -> Result<crate::theme::Theme, String> {
+    let file = theme_file(cfg);
+    let mut t = crate::theme::Theme::load_from_yaml(&file)?;
+    if file == MULTICOLOR_THEME {
+        let i = cfg.get_int("harbour_desk_color", 0).clamp(0, DESK_COLOURS.len() as i64 - 1) as usize;
+        paint_desk(&mut t, DESK_COLOURS[i].1);
+    }
+    Ok(t)
+}
+
+/// `hex` for the desk, and the names on it in black or white, whichever reads better.
+fn paint_desk(t: &mut crate::theme::Theme, hex: &str) {
+    let dark = crate::theme::Theme::parse_hex_color(hex).is_ok_and(|c| c.r as u32 * 3 + c.g as u32 * 6 + c.b as u32 <= 1150);
+    t.colors.extra.insert("desk_bg".into(), hex.into());
+    t.colors.extra.insert("desk_ink".into(), if dark { "#FFFFFF" } else { "#000000" }.into());
+}
+
+/// The menu bar's colours (`harbour_statusbar`); Multicolor's bar is always the windows' light grey.
+pub fn bar_style(cfg: &Config) -> u8 {
+    if panel_theme().is_none() && appearance(cfg) == MULTICOLOR {
+        return 0;
+    }
+    cfg.get_int("harbour_statusbar", 0).clamp(0, 2) as u8
+}
+
+/// The rows of Settings > Appearance, by what there is to choose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Look {
+    /// A grey or 1-bit panel: its one theme.
+    Panel,
+    Multicolor,
+    Classic,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LookRow {
+    Appearance,
+    Desk,
+    Palette,
+    Invert,
+    Bar,
+    Icons,
+}
+
+impl Look {
+    fn rows(self) -> &'static [LookRow] {
+        use LookRow::*;
+        match self {
+            Look::Panel => &[Palette, Invert, Bar, Icons],
+            Look::Multicolor => &[Appearance, Desk, Icons],
+            Look::Classic => &[Appearance, Palette, Invert, Bar, Icons],
+        }
+    }
+}
 
 /// A grey or black-and-white panel has one theme of its own (name, file): the colour themes are not
 /// offered there. Set once at start-up by the host from the panel it found.
@@ -68,6 +156,11 @@ pub fn fix_theme_for_panel(mono: bool) {
 /// True on a black-and-white panel: every "fainter" ink prints as plain black there.
 pub fn panel_is_mono() -> bool {
     PANEL_THEME.get().is_some_and(|p| p.0 == "1-bit")
+}
+
+/// Icons in their own colours, unless the user or the panel says otherwise (`harbour_color_icons`).
+pub fn apply_icon_colour(cfg: &Config) {
+    crate::assets::set_colour_icons(cfg.get_int("harbour_color_icons", 1) == 1 && panel_theme().is_none());
 }
 
 fn panel_theme() -> Option<(&'static str, &'static str)> {
@@ -94,10 +187,10 @@ const CREDITS: [(&str, &str); 5] = [
 ];
 const PANEL_ROW_H: i32 = 20;
 const SLIDE_MS: u64 = 200;
-const SB_W: i32 = 80;
+const SB_W: i32 = 96;
 /// Ten sections of 14 px fill 140 of the 144 px content (2 px gap above).
 const SIDE_ROW_H: i32 = 14;
-const SECTIONS: [&str; 10] = ["Display", "Theme", "Lock Screen", "Sound", "Network", "Bluetooth", "Devices", "System", "Apps", "Agent"];
+const SECTIONS: [&str; 10] = ["Display", "Appearance", "Lock Screen", "Sound", "Network", "Bluetooth", "Devices", "System", "Apps", "Agent"];
 const SECTION_PAGES: [Page; 10] = [
     Page::Display,
     Page::Theme,
@@ -677,7 +770,7 @@ impl Settings {
         match &self.page {
             Page::Root => "Settings".into(),
             Page::Display => "Settings: Display".into(),
-            Page::Theme => "Settings: Theme".into(),
+            Page::Theme => "Settings: Appearance".into(),
             Page::Lock => "Settings: Lock Screen".into(),
             Page::Audio => "Settings: Sound".into(),
             Page::Network => "Settings: Network".into(),
@@ -698,6 +791,14 @@ impl Settings {
             Page::Confirm(Confirm::BootHarbour) => "Open Harbour at startup".into(),
             Page::Confirm(Confirm::RemoveApp(i)) => self.apps.get(*i).map_or_else(|| "Settings: Apps".into(), |a| a.name.clone()),
         }
+    }
+
+    fn look(&self) -> Look {
+        if panel_theme().is_some() {
+            return Look::Panel;
+        }
+        let a = self.cfg.lock().map(|c| appearance(&c)).unwrap_or(MULTICOLOR);
+        if a == CLASSIC { Look::Classic } else { Look::Multicolor }
     }
 
     fn theme_name(&self) -> &'static str {
@@ -745,7 +846,7 @@ impl Settings {
                 let vol = self.sys.volume();
                 vec![
                     row("Display", Val::Text(format!("{}%", self.brightness_pct()))),
-                    row("Theme", Val::Text(self.theme_name().to_string())),
+                    row("Appearance", Val::Text(if self.look() == Look::Multicolor { APPEARANCES[0] } else { self.theme_name() }.to_string())),
                     row("Lock Screen", Val::Text(LOCK_STYLES[self.lock_style()].to_string())),
                     row("Sound", Val::Text(match vol {
                         Some((_, true)) => "Muted".into(),
@@ -771,11 +872,17 @@ impl Settings {
                     row("Key hints", Val::Text(crate::launcher::keyhints::MODE_NAMES[self.cfg_int("harbour_key_hints", 0).clamp(0, 2) as usize].to_string())),
                 ]
             }
-            Page::Theme => vec![
-                row("Theme", Val::Text(self.theme_name().to_string())),
-                row("Invert", Val::Toggle(self.cfg_int("harbour_theme_invert", 0) == 1)),
-                row("Status bar", Val::Text(BAR_STYLES[self.cfg_int("harbour_statusbar", 0).clamp(0, 2) as usize].to_string())),
-            ],
+            Page::Theme => {
+                let look = self.look();
+                look.rows().iter().map(|r| match r {
+                    LookRow::Appearance => row("Appearance", Val::Text(APPEARANCES[(look == Look::Classic) as usize].to_string())),
+                    LookRow::Desk => row("Desktop color", Val::Text(DESK_COLOURS[self.cfg_int("harbour_desk_color", 0).clamp(0, DESK_COLOURS.len() as i64 - 1) as usize].0.to_string())),
+                    LookRow::Palette => row("Theme", Val::Text(self.theme_name().to_string())),
+                    LookRow::Invert => row("Invert", Val::Toggle(self.cfg_int("harbour_theme_invert", 0) == 1)),
+                    LookRow::Bar => row("Status bar", Val::Text(BAR_STYLES[self.cfg_int("harbour_statusbar", 0).clamp(0, 2) as usize].to_string())),
+                    LookRow::Icons => row("Color icons", Val::Toggle(self.cfg_int("harbour_color_icons", 1) == 1)),
+                }).collect()
+            }
             Page::Lock => vec![
                 row("Style", Val::Text(LOCK_STYLES[self.lock_style()].to_string())),
                 row("Auto lock", Val::Text(dark_label(self.cfg_int("harbour_lock_auto", 0)))),
@@ -1043,7 +1150,7 @@ impl Settings {
 
     /// Items and current index of a pop-up row on the current page.
     fn choice_items(&self, row: usize) -> Option<(Vec<String>, usize)> {
-        let spec = choice_spec(&self.page, row)?;
+        let spec = choice_spec(&self.page, row, self.look())?;
         Some((spec.labels.clone(), self.choice_index(&spec)))
     }
 
@@ -1064,7 +1171,7 @@ impl Settings {
                 self.cfg_set(key, v);
                 Event::ScreenChanged
             }
-            "harbour_theme" | "harbour_statusbar" => {
+            "harbour_appearance" | "harbour_desk_color" | "harbour_theme" | "harbour_statusbar" => {
                 self.cfg_set(key, v);
                 self.flush_cfg();
                 Event::ThemeChanged
@@ -1084,7 +1191,7 @@ impl Settings {
 
     /// Apply item `item` of the pop-up on `row`.
     fn pick_choice(&mut self, row: usize, item: usize) -> Event {
-        let Some(spec) = choice_spec(&self.page, row) else { return Event::None };
+        let Some(spec) = choice_spec(&self.page, row, self.look()) else { return Event::None };
         if item >= spec.values.len() || item == self.choice_index(&spec) {
             return Event::None;
         }
@@ -1108,7 +1215,7 @@ impl Settings {
 
     /// Left changes the value of a slider or a pop-up row; elsewhere it goes back.
     fn left_adjusts(&self) -> bool {
-        choice_spec(&self.page, self.cursor).is_some() || matches!((&self.page, self.cursor), (Page::Display, 1) | (Page::Audio, 0))
+        choice_spec(&self.page, self.cursor, self.look()).is_some() || matches!((&self.page, self.cursor), (Page::Display, 1) | (Page::Audio, 0))
     }
 
     /// True where Tab is this screen's own key (the Wi-Fi password page: show / hide), so the host's
@@ -1200,11 +1307,12 @@ impl Settings {
                 let (p, _) = self.sys.volume().unwrap_or((0, false));
                 self.set_volume_pct((p as i32 + dir * 5).clamp(0, 100) as u8);
             }
-            (Page::Audio, 1 | 2) | (Page::Theme, 1) | (Page::Lock, 3..=5) | (Page::Agent, 0) | (Page::System, 12 | 13) => return self.activate(),
+            (Page::Theme, _) if matches!(self.look().rows().get(self.cursor), Some(LookRow::Invert | LookRow::Icons)) => return self.activate(),
+            (Page::Audio, 1 | 2) | (Page::Lock, 3..=5) | (Page::Agent, 0) | (Page::System, 12 | 13) => return self.activate(),
             (Page::Agent, 1) => return self.cycle_agent_provider(dir),
             (Page::Network, 0 | 1 | 7) | (Page::Bluetooth, 0) | (Page::ExtPort, _) => return self.activate(),
             (page, row) => {
-                if let Some(spec) = choice_spec(&page, row) {
+                if let Some(spec) = choice_spec(&page, row, self.look()) {
                     let i = self.choice_index(&spec) as i32;
                     let next = (i + dir).clamp(0, spec.values.len() as i32 - 1) as usize;
                     if next as i32 != i {
@@ -1267,15 +1375,20 @@ impl Settings {
                     self.push(p.clone());
                 }
             }
-            (page, row) if choice_spec(&page, row).is_some() => self.open_popup(),
+            (page, row) if choice_spec(&page, row, self.look()).is_some() => self.open_popup(),
             (Page::Display, 4) => {
                 if !ime_dict_installed() {
                     return Event::Install(crate::launcher::installer::InstallReq::ime_dict());
                 }
             }
-            (Page::Theme, 1) => {
-                let on = self.cfg_int("harbour_theme_invert", 0) == 1;
-                self.cfg_set("harbour_theme_invert", (!on) as i64);
+            (Page::Theme, row) => {
+                let (key, default) = match self.look().rows().get(row) {
+                    Some(LookRow::Invert) => ("harbour_theme_invert", 0),
+                    Some(LookRow::Icons) => ("harbour_color_icons", 1),
+                    _ => return Event::None,
+                };
+                let on = self.cfg_int(key, default) == 1;
+                self.cfg_set(key, (!on) as i64);
                 self.flush_cfg();
                 return Event::ThemeChanged;
             }
@@ -1475,6 +1588,7 @@ impl Settings {
             (self.rows(), self.cursor, self.scroll)
         };
         View {
+            look: self.look(),
             page: self.page.clone(),
             rows,
             cursor,
@@ -1772,6 +1886,7 @@ type Col = crate::gfx::Color;
 #[derive(Clone)]
 struct View {
     page: Page,
+    look: Look,
     rows: Vec<Row>,
     /// `usize::MAX` = nothing selected (the preview shown beside the section list).
     cursor: usize,
@@ -1833,11 +1948,7 @@ struct ChoiceSpec {
 /// Settings > Sound > Sounds volume: the shell's own clicks (`sound::LEVELS`).
 const UI_SOUND_LEVELS: [&str; 3] = ["Quiet", "Medium", "Strong"];
 
-fn choice_spec(page: &Page, row: usize) -> Option<ChoiceSpec> {
-    // On a grey or 1-bit panel the theme is the panel's own: nothing to choose.
-    if *page == Page::Theme && row == 0 && panel_theme().is_some() {
-        return None;
-    }
+fn choice_spec(page: &Page, row: usize, look: Look) -> Option<ChoiceSpec> {
     let spec = |key, values: Vec<i64>, labels: Vec<String>, default| Some(ChoiceSpec { key, values, labels, default });
     let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let index = |n: usize| (0..n as i64).collect::<Vec<_>>();
@@ -1846,8 +1957,15 @@ fn choice_spec(page: &Page, row: usize) -> Option<ChoiceSpec> {
         (Page::Display, 2) => spec("dark_time", DARK_TIMES.to_vec(), DARK_TIMES.iter().map(|v| dark_label(*v)).collect(), 30),
         (Page::Display, 3) => spec("harbour_sleep_mode", index(2), names(&SLEEP_MODES), 0),
         (Page::Display, 5) => spec("harbour_key_hints", index(3), names(&crate::launcher::keyhints::MODE_NAMES), 0),
-        (Page::Theme, 0) => spec("harbour_theme", index(THEMES.len()), THEMES.iter().map(|t| t.0.to_string()).collect(), 0),
-        (Page::Theme, 2) => spec("harbour_statusbar", index(BAR_STYLES.len()), names(&BAR_STYLES), 0),
+        (Page::Theme, _) => match look.rows().get(row)? {
+            LookRow::Appearance => spec("harbour_appearance", index(2), names(&APPEARANCES), if look == Look::Classic { CLASSIC } else { MULTICOLOR }),
+            LookRow::Desk => spec("harbour_desk_color", index(DESK_COLOURS.len()), DESK_COLOURS.iter().map(|t| t.0.to_string()).collect(), 0),
+            // On a grey or 1-bit panel the theme is the panel's own: nothing to choose.
+            LookRow::Palette if look == Look::Panel => None,
+            LookRow::Palette => spec("harbour_theme", index(THEMES.len()), THEMES.iter().map(|t| t.0.to_string()).collect(), 0),
+            LookRow::Bar => spec("harbour_statusbar", index(BAR_STYLES.len()), names(&BAR_STYLES), 0),
+            LookRow::Invert | LookRow::Icons => None,
+        },
         (Page::Lock, 0) => spec("harbour_lock_style", index(LOCK_STYLES.len()), names(&LOCK_STYLES), 0),
         (Page::Lock, 1) => spec("harbour_lock_auto", AUTO_LOCK_TIMES.to_vec(), AUTO_LOCK_TIMES.iter().map(|v| dark_label(*v)).collect(), 0),
         (Page::Audio, 3) => spec("harbour_ui_sound_level", index(UI_SOUND_LEVELS.len()), names(&UI_SOUND_LEVELS), 1),
@@ -1860,7 +1978,7 @@ fn choice_spec(page: &Page, row: usize) -> Option<ChoiceSpec> {
 /// pixel clear of the frame, and the shadow below it a pixel clear of the row's rule.
 fn choice_rect(area: &Rect) -> Rect {
     let right = area.x() + area.width() as i32 - 8;
-    Rect::new(right - 100, area.y() + (area.height() as i32 - 15) / 2, 100, 15)
+    Rect::new(right - 100, area.y() + (area.height() as i32 - 17) / 2, 100, 17)
 }
 
 fn pane_rect(content: &Rect) -> Rect {
@@ -1936,11 +2054,11 @@ fn draw_panel_row(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, r: &Row, i
             reg.push((Rect::new(bx - 2, area.y(), (20 + fs.measure_text(&label)) as u32, area.height()), Hit::Check(idx)));
         }
         Val::Arrow => {
-            // 14 px either side of the label, and 16 px high: a pixel clear of the label above and
-            // below. The 20 px row has room for that and a 2 px ring round the selected button
+            // 14 px either side of the label, and 17 px high (12 px of Japanese with air round
+            // it). The 2 px ring round the selected button lands on the rules above and below
             // (the heavy double ring of a dialog's default button would need 3 px).
             let w = (fs.measure_display_text(&i18n::tr_s(&r.label)) + 28).max(64) as u32;
-            let b = Rect::new(left + 3, mid - 8, w, 16);
+            let b = Rect::new(left + 3, mid - 9, w, 17);
             if selected {
                 widgets::rounded_frame(c, Rect::new(b.x() - 2, b.y() - 2, b.width() + 4, b.height() + 4), ink);
             }
@@ -2038,7 +2156,7 @@ fn dialog_buttons(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, base: &Rec
 /// empty scan, what was looked for and a button to look again; otherwise a plain "Nothing here".
 fn draw_empty(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, pane: &Rect, page: &Page, busy: Option<&(String, u32)>, hits: Option<&mut Vec<(Rect, Hit)>>) {
     let w = (pane.width() as i32 - 40).clamp(60, 200);
-    let x = pane.x() + (pane.width() as i32 - SCROLL_W - 2 - w) / 2;
+    let x = pane.x() + (pane.width() as i32 - scroll_w() - 2 - w) / 2;
     let mid = pane.y() + pane.height() as i32 / 2;
     if let Some((label, tick)) = busy {
         widgets::draw_barber(c, fs, tm, Rect::new(x, mid - 14, w as u32, 28), label, *tick);
@@ -2132,7 +2250,7 @@ fn draw_view(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, region: Rect, r
     let visible = ((pane.height() as i32 - 2) / rh).max(1) as usize;
     // The scroll bar column is always there (a full-height thumb when everything fits), so the rows
     // and their rules keep the same width on every page.
-    let list_w = pane.width() as i32 - (SCROLL_W + 2);
+    let list_w = pane.width() as i32 - (scroll_w() + 2);
     let mut local = Vec::new();
 
     if v.rows.is_empty() {
@@ -2144,21 +2262,29 @@ fn draw_view(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, region: Rect, r
         let selected = idx == v.cursor;
         let area = Rect::new(pane.x(), y, list_w as u32, rh as u32);
         if panel {
-            let choice = choice_spec(&shown, idx).is_some();
+            let choice = choice_spec(&shown, idx, v.look).is_some();
             draw_panel_row(c, fs, tm, r, idx, area, selected, choice, pressed, &mut local);
         } else {
             draw_list_row(c, fs, tm, r, idx, Rect::new(pane.x() + 2, y, (list_w - 4) as u32, rh as u32 - 1), selected, &mut local);
         }
     }
     {
-        let x = pane.x() + pane.width() as i32 - SCROLL_W - 1;
+        // On a raised theme the bar's box shares the frame's line (on a desk it ends above the
+        // resize corner); on a flat one it stands inside the frame.
+        let joined = tm.relief().is_some();
+        let corner = if joined && (crate::grid::sw() > crate::grid::SCREEN_W || crate::grid::sh() > crate::grid::SCREEN_H) { 16 } else { 0 };
+        let x = pane.x() + pane.width() as i32 - scroll_w() - 1 + if joined { 2 } else { 0 };
         // The column runs on below the last row, down to y 166 (1 px clear of the bottom line).
         let bottom = pane.y() + pane.height() as i32 - 1;
-        let track = Rect::new(x, top, SCROLL_W as u32, (bottom - top).max(visible as i32 * rh) as u32);
+        let track = if joined {
+            Rect::new(x, top - 3, scroll_w() as u32, (bottom + 2 - corner - (top - 3)).max(3 * scroll_w()) as u32)
+        } else {
+            Rect::new(x, top, scroll_w() as u32, (bottom - top).max(visible as i32 * rh) as u32)
+        };
         let sb = ScrollBar::new(track, v.rows.len(), visible, v.scroll);
         sb.draw(c, tm, v.sb_drag.then_some(SbPart::Thumb));
         if on_screen && !v.in_root && sb.needed() {
-            local.push((Rect::new(x - 1, top, SCROLL_W as u32 + 2, track.height()), Hit::Scroll { total: v.rows.len(), visible }));
+            local.push((Rect::new(x - 1, top, scroll_w() as u32 + 2, track.height()), Hit::Scroll { total: v.rows.len(), visible }));
         }
     }
     if let (Some((row, items, cur, hi)), true) = (&v.popup, on_screen) {
@@ -2449,7 +2575,7 @@ mod tests {
     fn root_lists_the_official_sections() {
         let (s, _, _) = settings();
         let labels: Vec<_> = s.rows().into_iter().map(|r| r.label).collect();
-        assert_eq!(labels, ["Display", "Theme", "Lock Screen", "Sound", "Network", "Bluetooth", "Devices", "System", "Apps", "Agent"]);
+        assert_eq!(labels, ["Display", "Appearance", "Lock Screen", "Sound", "Network", "Bluetooth", "Devices", "System", "Apps", "Agent"]);
     }
 
     #[test]
@@ -2557,25 +2683,30 @@ mod tests {
         let (mut s, _, dir) = settings();
         goto(&mut s, Page::Theme);
         s.cursor = 0;
-        assert_eq!(s.rows()[0].val, Val::Text("Amber".into()), "Amber is the default");
+        assert_eq!(s.rows()[0].val, Val::Text("Multicolor".into()), "Multicolor is the default");
+        assert_eq!(press(&mut s, Keycode::Right), Event::ThemeChanged);
+        assert_eq!(s.rows()[0].val, Val::Text("Classic".into()));
+        s.cursor = 1;
+        assert_eq!(s.rows()[1].val, Val::Text("Amber".into()));
         assert_eq!(press(&mut s, Keycode::Left), Event::None, "already the first theme");
-        for want in ["Sky", "Mobile", "Terminal", "Platinum", "Classic Color"] {
+        for want in ["Sky", "Mobile", "Terminal", "Platinum"] {
             assert_eq!(press(&mut s, Keycode::Right), Event::ThemeChanged);
-            assert_eq!(s.rows()[0].val, Val::Text(want.into()));
+            assert_eq!(s.rows()[1].val, Val::Text(want.into()));
         }
         assert_eq!(press(&mut s, Keycode::Right), Event::None, "already the last theme");
-        assert_eq!(Config::load(dir.join("config.json")).get_int("harbour_theme", 0), 5);
+        assert_eq!(Config::load(dir.join("config.json")).get_int("harbour_theme", 0), 4);
         assert_eq!(press(&mut s, Keycode::Left), Event::ThemeChanged);
     }
 
     #[test]
     fn status_bar_colour_is_a_popup_row_with_its_own_config_key() {
         let (mut s, _, dir) = settings();
+        s.cfg_set("harbour_appearance", CLASSIC);
         goto(&mut s, Page::Theme);
-        s.cursor = 2;
-        assert_eq!(s.rows()[2].val, Val::Text("Default".into()));
+        s.cursor = 3;
+        assert_eq!(s.rows()[3].val, Val::Text("Default".into()));
         assert_eq!(press(&mut s, Keycode::Right), Event::ThemeChanged);
-        assert_eq!(s.rows()[2].val, Val::Text("Black".into()));
+        assert_eq!(s.rows()[3].val, Val::Text("Black".into()));
         assert_eq!(press(&mut s, Keycode::Right), Event::ThemeChanged);
         assert_eq!(Config::load(dir.join("config.json")).get_int("harbour_statusbar", 0), 2);
         assert_eq!(press(&mut s, Keycode::Right), Event::None, "White is the last choice");
@@ -2586,21 +2717,71 @@ mod tests {
     #[test]
     fn invert_switches_to_the_inverted_theme_file() {
         let (mut s, _, dir) = settings();
+        s.cfg_set("harbour_appearance", CLASSIC);
         goto(&mut s, Page::Theme);
-        s.cursor = 1;
-        assert_eq!(s.rows()[1].val, Val::Toggle(false));
+        s.cursor = 2;
+        assert_eq!(s.rows()[2].val, Val::Toggle(false));
         assert_eq!(press(&mut s, Keycode::Return), Event::ThemeChanged);
-        assert_eq!(s.rows()[1].val, Val::Toggle(true));
+        assert_eq!(s.rows()[2].val, Val::Toggle(true));
         assert_eq!(Config::load(dir.join("config.json")).get_int("harbour_theme_invert", 0), 1);
         assert_eq!(theme_path(1, true), "assets/themes/theme-paper-invert.yaml");
         assert_eq!(theme_path(1, false), "assets/themes/theme-paper.yaml");
-        assert_eq!(theme_path(99, false), "assets/themes/theme-classic.yaml", "clamped");
+        assert_eq!(theme_path(99, false), "assets/themes/theme-platinum.yaml", "clamped");
+    }
+
+    #[test]
+    fn the_appearance_decides_the_theme_the_rows_and_the_bar() {
+        let (mut s, _, dir) = settings();
+        goto(&mut s, Page::Theme);
+        let labels = |s: &Settings| s.rows().iter().map(|r| r.label.clone()).collect::<Vec<_>>();
+        assert_eq!(labels(&s), ["Appearance", "Desktop color", "Color icons"]);
+        s.cursor = 1;
+        assert_eq!(press(&mut s, Keycode::Right), Event::ThemeChanged);
+        assert_eq!(s.rows()[1].val, Val::Text("Sky blue".into()));
+        s.cfg_set("harbour_statusbar", 1);
+        s.flush_cfg();
+        let cfg = Config::load(dir.join("config.json"));
+        assert_eq!(theme_file(&cfg), MULTICOLOR_THEME);
+        assert_eq!(bar_style(&cfg), 0, "always the light grey bar");
+        let tm = crate::theme::ThemeManager::new(load_theme(&cfg).unwrap());
+        let sky = crate::theme::Theme::parse_hex_color("#99CCEE").unwrap();
+        assert_eq!((tm.get_color("desk_bg").r, tm.get_color("desk_bg").b), (sky.r, sky.b));
+        s.cursor = 0;
+        assert_eq!(press(&mut s, Keycode::Right), Event::ThemeChanged);
+        assert_eq!(labels(&s), ["Appearance", "Theme", "Invert", "Status bar", "Color icons"]);
+        let cfg = Config::load(dir.join("config.json"));
+        assert_eq!((theme_file(&cfg).as_str(), bar_style(&cfg)), (THEMES[0].1, 1));
+    }
+
+    #[test]
+    fn a_palette_chosen_before_there_were_appearances_stays() {
+        let (s, _, dir) = settings();
+        assert_eq!(appearance(&Config::load(dir.join("config.json"))), MULTICOLOR);
+        s.cfg.lock().unwrap().set_int("harbour_theme", 0);
+        assert_eq!(appearance(&s.cfg.lock().unwrap()), CLASSIC, "even the first one");
+        // The multicolour experiment that was the sixth palette is Multicolor now.
+        s.cfg.lock().unwrap().set_int("harbour_theme", 5);
+        assert_eq!(appearance(&s.cfg.lock().unwrap()), MULTICOLOR);
+    }
+
+    #[test]
+    fn names_read_on_every_desk_colour() {
+        let lin = |v: u8| { let v = v as f32 / 255.0; if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } };
+        let lum = |c: crate::gfx::Color| 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+        for (name, hex) in DESK_COLOURS {
+            let mut t = crate::theme::Theme::load_from_yaml(MULTICOLOR_THEME).unwrap();
+            paint_desk(&mut t, hex);
+            let tm = crate::theme::ThemeManager::new(t);
+            let (a, b) = (lum(tm.get_color("desk_bg")), lum(tm.get_color("desk_ink")));
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(ratio >= 4.5, "{name}: {ratio}");
+        }
     }
 
     #[test]
     fn every_theme_file_loads_with_distinct_ink_and_desktop() {
         use crate::theme::{Theme, ThemeManager};
-        for (name, path) in THEMES {
+        for (name, path) in THEMES.into_iter().chain([("Multicolor", MULTICOLOR_THEME)]) {
             let t = Theme::load_from_yaml(&format!("{}/{path}", env!("CARGO_MANIFEST_DIR"))).unwrap_or_else(|e| panic!("{name}: {e}"));
             let tm = ThemeManager::new(t);
             let (ink, desk, paper) = (tm.get_color("foreground"), tm.get_color("background"), tm.get_color("widget_face_active"));
@@ -3135,15 +3316,16 @@ mod tests {
     #[test]
     fn enter_opens_a_popup_that_up_down_enter_and_esc_drive() {
         let (mut s, _, dir) = settings();
+        s.cfg_set("harbour_appearance", CLASSIC);
         goto(&mut s, Page::Theme);
-        s.cursor = 0; // Theme
+        s.cursor = 1; // Theme
         press(&mut s, Keycode::Return);
-        assert_eq!(s.popup, Some((0, 0)), "opens on the current value");
+        assert_eq!(s.popup, Some((1, 0)), "opens on the current value");
         press(&mut s, Keycode::Down);
         press(&mut s, Keycode::Down);
-        assert_eq!(s.popup, Some((0, 2)));
+        assert_eq!(s.popup, Some((1, 2)));
         assert_eq!(press(&mut s, Keycode::Escape), Event::None);
-        assert!(s.popup.is_none() && s.title() == "Settings: Theme", "Esc only closes the list");
+        assert!(s.popup.is_none() && s.title() == "Settings: Appearance", "Esc only closes the list");
         assert_eq!(s.cfg_int("harbour_theme", 0), 0, "nothing was applied");
         press(&mut s, Keycode::Return);
         press(&mut s, Keycode::Down);
@@ -3153,9 +3335,7 @@ mod tests {
         // Left / right still step the value while it is closed.
         assert_eq!(press(&mut s, Keycode::Right), Event::ThemeChanged);
         assert_eq!(press(&mut s, Keycode::Right), Event::ThemeChanged);
-        assert_eq!(press(&mut s, Keycode::Right), Event::ThemeChanged);
-        assert_eq!(press(&mut s, Keycode::Right), Event::None, "Classic Color is the last theme");
-        assert_eq!(press(&mut s, Keycode::Left), Event::ThemeChanged);
+        assert_eq!(press(&mut s, Keycode::Right), Event::None, "Platinum is the last theme");
         assert_eq!(press(&mut s, Keycode::Left), Event::ThemeChanged);
         assert_eq!(press(&mut s, Keycode::Left), Event::ThemeChanged);
         assert_eq!(s.cfg_int("harbour_theme", 0), 2);
@@ -3202,15 +3382,16 @@ mod tests {
     #[test]
     fn clicking_a_popup_item_picks_it_and_clicking_away_cancels() {
         let (mut s, _, _) = settings();
+        s.cfg_set("harbour_appearance", CLASSIC);
         goto(&mut s, Page::Theme);
-        s.hits = vec![(Rect::new(100, 20, 100, 14), Hit::Choice(2))];
+        s.hits = vec![(Rect::new(100, 20, 100, 14), Hit::Choice(3))];
         s.click(120, 25, 1);
-        assert_eq!(s.popup, Some((2, 0)), "opens on the current status bar style (Default)");
+        assert_eq!(s.popup, Some((3, 0)), "opens on the current status bar style (Default)");
         s.hits = vec![(Rect::new(100, 34, 100, 16), Hit::PopupItem(1))];
         assert_eq!(s.click(120, 40, 1), Event::ThemeChanged);
         assert_eq!(s.cfg_int("harbour_statusbar", 0), 1);
         assert!(s.popup.is_none());
-        s.cursor = 2;
+        s.cursor = 3;
         s.open_popup();
         assert_eq!(s.click(5, 5, 1), Event::None);
         assert!(s.popup.is_none(), "a click elsewhere dismisses it");
@@ -3275,21 +3456,21 @@ mod tests {
         assert_eq!(labels(&s), ["Language", "Brightness", "Screen off", "Sleep", "Japanese dictionary", "Key hints"]);
         press(&mut s, Keycode::Escape);
         goto(&mut s, Page::Theme);
-        assert_eq!(labels(&s), ["Theme", "Invert", "Status bar"]);
+        assert_eq!(labels(&s), ["Appearance", "Desktop color", "Color icons"]);
         press(&mut s, Keycode::Escape);
         goto(&mut s, Page::Lock);
         assert_eq!(labels(&s), ["Style", "Auto lock", "Lock screen off", "Show date", "Show battery", "Show update notice"]);
         // Every pop-up row offers its current value; Left adjusts exactly the slider and pop-up rows.
-        for (page, rows) in [(Page::Display, 4), (Page::Theme, 3), (Page::Lock, 6)] {
+        for (page, rows) in [(Page::Display, 4), (Page::Theme, 5), (Page::Lock, 6)] {
             for r in 0..rows {
-                if let Some(spec) = choice_spec(&page, r) {
+                if let Some(spec) = choice_spec(&page, r, Look::Classic) {
                     assert_eq!(spec.values.len(), spec.labels.len());
                     assert!(spec.values.contains(&spec.default), "{page:?} row {r}: the default is a choice");
                 }
             }
         }
-        assert!(choice_spec(&Page::Display, 1).is_none(), "Brightness is a slider");
-        assert!(choice_spec(&Page::Theme, 1).is_none(), "Invert is a check box");
+        assert!(choice_spec(&Page::Display, 1, Look::Classic).is_none(), "Brightness is a slider");
+        assert!(choice_spec(&Page::Theme, 2, Look::Classic).is_none(), "Invert is a check box");
     }
 
     #[test]

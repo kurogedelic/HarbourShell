@@ -57,7 +57,7 @@ const VY: i32 = grid::BAR_H + 2;
 
 /// Left edge of the vertical scroll bar: 1 px in from the surface's right edge.
 fn vbar_x() -> i32 {
-    grid::sw() - 1 - grid::SCROLL_W
+    grid::sw() - 1 - grid::scroll_w()
 }
 
 /// Width of the visible sheet: up to 2 px of gap and the frame before the vertical bar
@@ -140,11 +140,13 @@ fn popup_cell(i: usize) -> Rect {
 
 // ------------------------------------------------------------------------------ state
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Pending {
     None,
     New,
     Open,
+    /// Open this file (Files, the desk or Images asked for it).
+    File(PathBuf),
     /// Leave the app (hold Esc / menu Quit with unsaved changes).
     Quit,
 }
@@ -629,7 +631,7 @@ impl Paint {
     }
 
     fn write(&mut self, path: &Path, then: Pending) -> AppAction {
-        let res = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(path, self.bm.to_png()));
+        let res = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| crate::launcher::fileops::save_file(path, &self.bm.to_png()));
         match res {
             Ok(()) => {
                 self.path = Some(path.to_path_buf());
@@ -656,6 +658,7 @@ impl Paint {
             Pending::None => {}
             Pending::New => self.do_new(),
             Pending::Open => self.do_open(),
+            Pending::File(p) => self.load_or_say(&p),
             Pending::Quit => return true,
         }
         false
@@ -691,13 +694,20 @@ impl Paint {
         self.modal = Some(Modal::Pick { p: ListPicker::new("Open picture:", rows), files });
     }
 
-    pub fn open_path(&mut self, path: &Path) -> Result<(), String> {
+    fn read_picture(path: &Path) -> Result<Bitmap, String> {
         let (rgb, w, h) = crate::imgload::load_rgb24(path)?;
         if w > 1024 || h > 1024 {
             return Err(format!("{w} x {h} is larger than the 1024 x 1024 limit"));
         }
+        Ok(Bitmap::from_rgb_luma(&rgb, w, h))
+    }
+
+    /// Replace the picture with the file's (unsaved changes have been dealt with). On an error the
+    /// picture stays as it was.
+    fn load_picture(&mut self, path: &Path) -> Result<(), String> {
+        let bm = Self::read_picture(path)?;
         self.settle();
-        self.bm = Bitmap::from_rgb_luma(&rgb, w, h);
+        self.bm = bm;
         self.hist = History::new(20);
         self.sel = None;
         self.path = Some(path.to_path_buf());
@@ -706,6 +716,12 @@ impl Paint {
         self.sy = 0;
         self.clamp_scroll();
         Ok(())
+    }
+
+    fn load_or_say(&mut self, path: &Path) {
+        if let Err(e) = self.load_picture(path) {
+            self.modal = Some(Modal::Error(Alert::new(AlertIcon::Stop, "Cannot open", &e, &["OK"])));
+        }
     }
 
     // ------------------------------------------------------------------ modals
@@ -792,9 +808,11 @@ impl Paint {
 
     fn unsaved_result(&mut self, r: CardChoice, then: Pending) -> AppAction {
         match r {
+            // The changes stay marked unsaved until something really replaces them: the Open list
+            // can still be cancelled, and the file can turn out to be unreadable.
             CardChoice::DontSave => {
-                self.dirty = false;
                 if self.run_pending(then) {
+                    self.dirty = false;
                     return AppAction::Quit;
                 }
             }
@@ -806,9 +824,7 @@ impl Paint {
 
     fn pick_result(&mut self, r: PickResult, files: &[PathBuf]) {
         if let PickResult::Choose(i) = r {
-            if let Err(e) = self.open_path(&files[i]) {
-                self.modal = Some(Modal::Error(Alert::new(AlertIcon::Stop, "Cannot open", &e, &["OK"])));
-            }
+            self.load_or_say(&files[i]);
         }
     }
 
@@ -916,16 +932,15 @@ impl Paint {
     }
 
     fn vbar(&self) -> ScrollBar {
-        ScrollBar::new(Rect::new(vbar_x(), VY, grid::SCROLL_W as u32, vh() as u32), self.bm.h, (vh() / self.zoom) as usize, self.sy as usize)
+        ScrollBar::new(Rect::new(vbar_x(), VY, grid::scroll_w() as u32, vh() as u32), self.bm.h, (vh() / self.zoom) as usize, self.sy as usize)
     }
 
     fn hbar_rect() -> Rect {
-        Rect::new(VX, grid::frame_bottom() - 4, vw() as u32, 4)
+        Rect::new(VX, grid::frame_bottom() - grid::scroll_w(), vw() as u32, grid::scroll_w() as u32)
     }
 
-    fn hbar_set(&mut self, x: i32) {
-        let (mx, _) = self.max_scroll();
-        self.sx = ((x - VX) * mx / vw().max(1)).clamp(0, mx);
+    fn hbar(&self) -> widgets::HScrollBar {
+        widgets::HScrollBar::new(Self::hbar_rect(), self.bm.w, (vw() / self.zoom) as usize, self.sx as usize)
     }
 
     // ------------------------------------------------------------------ keyboard cursor
@@ -1025,9 +1040,18 @@ impl LauncherApp for Paint {
         false
     }
 
-    /// "Edit in Paint" / Files > Open With: load the picture into the canvas.
-    fn open_path(&mut self, path: &std::path::Path) -> Result<(), String> {
-        Paint::open_path(self, path)
+    /// "Edit in Paint" / Files > Open With: load the picture into the canvas, after "Save changes?"
+    /// when there is something to lose.
+    fn open_path(&mut self, path: &Path) -> Result<(), String> {
+        self.settle();
+        if self.dirty {
+            Self::read_picture(path)?;
+            self.guard(Pending::File(path.to_path_buf()));
+        } else {
+            self.load_picture(path)?;
+            self.modal = None;
+        }
+        Ok(())
     }
 
     fn menu(&self) -> Vec<MenuItem> {
@@ -1081,6 +1105,10 @@ impl LauncherApp for Paint {
     /// The tool strip keeps its place on the left; the sheet's view fills the rest of the window.
     fn sizing(&self) -> crate::launcher::app::Sizing {
         crate::launcher::app::Sizing::Flexible
+    }
+
+    fn resize_cell(&self) -> bool {
+        true
     }
 
     fn describe(&self) -> String {
@@ -1216,9 +1244,10 @@ impl LauncherApp for Paint {
                     self.sy = off as i32;
                     self.sbar = drag.then_some(());
                     self.clamp_scroll();
-                } else if contains(Self::hbar_rect(), x, y) {
-                    self.hbar = true;
-                    self.hbar_set(x);
+                } else if let Some((off, drag)) = self.hbar().press(x, y) {
+                    self.sx = off as i32;
+                    self.hbar = drag;
+                    self.clamp_scroll();
                 } else if contains(self.shown(), x, y) {
                     let p = self.to_sheet(x, y);
                     self.cursor = p;
@@ -1231,7 +1260,8 @@ impl LauncherApp for Paint {
                     self.sy = off as i32;
                     self.clamp_scroll();
                 } else if self.hbar {
-                    self.hbar_set(x);
+                    self.sx = self.hbar().offset_for_x(x) as i32;
+                    self.clamp_scroll();
                 } else if self.stroke == Some(Stroke::Pan) {
                     self.sx -= dx / self.zoom;
                     self.sy -= dy / self.zoom;
@@ -1318,16 +1348,7 @@ impl LauncherApp for Paint {
 
         // Scroll bars.
         self.vbar().draw(c, tm, if self.sbar.is_some() { Some(widgets::SbPart::Thumb) } else { None });
-        let hb = Self::hbar_rect();
-        ui::fill_rect(c, hb, tm.get_color("surface_sunken"));
-        c.set_draw_color(ink);
-        let _ = c.draw_rect(hb);
-        let (mx, _) = self.max_scroll();
-        // When the whole width is in view (a big window or a narrow picture) the thumb fills the bar,
-        // as the vertical bar's does.
-        let len = (vw() * (vw() / self.zoom) / self.bm.w as i32).clamp(8, vw());
-        let x = if mx > 0 { VX + (vw() - len) * self.sx / mx } else { VX };
-        ui::fill_rect(c, Rect::new(x, hb.y(), len as u32, 4), ink);
+        self.hbar().draw(c, tm, if self.hbar { Some(widgets::SbPart::Thumb) } else { None });
 
         if self.popup.is_some() {
             self.draw_popup(c, ctx, ink, paper);
@@ -1602,20 +1623,20 @@ mod tests {
         assert_eq!(f.x(), STRIP_W + 1, "1 px right of the strip's rule");
         assert_eq!(hb.y(), f.bottom() + 1, "1 px under the sheet's frame");
         assert_eq!(hb.bottom(), grid::APP_FRAME_BOTTOM, "the bar's last row is y 167, above the framed apps' bottom line");
-        let vb = Rect::new(vbar_x(), VY, grid::SCROLL_W as u32, vh() as u32);
+        let vb = Rect::new(vbar_x(), VY, grid::scroll_w() as u32, vh() as u32);
         assert!(vb.x() >= f.right() + 2 && vb.bottom() <= grid::app_content().bottom(), "clear of the frame and of the horizontal bar");
     }
 
     #[test]
     fn at_320_x_170_the_view_keeps_its_drawn_numbers() {
         grid::with_surface((grid::SCREEN_W, grid::SCREEN_H), || {
-            assert_eq!((vw(), vh(), vbar_x()), (272, 144, 315));
-            assert_eq!(frame_rect(), Rect::new(39, 17, 274, 146));
-            assert_eq!(Paint::hbar_rect(), Rect::new(40, 164, 272, 4));
+            assert_eq!((vw(), vh(), vbar_x()), (260, 132, 303));
+            assert_eq!(frame_rect(), Rect::new(39, 17, 262, 134));
+            assert_eq!(Paint::hbar_rect(), Rect::new(40, 152, 260, 16));
             assert_eq!(SWATCH_H, 22);
             let p = Paint::new(std::env::temp_dir());
-            assert_eq!(p.max_scroll(), (512 - 272, 342 - 144));
-            assert_eq!(p.shown(), Rect::new(VX, VY, 272, 144), "the default sheet covers the whole view");
+            assert_eq!(p.max_scroll(), (512 - 260, 342 - 132));
+            assert_eq!(p.shown(), Rect::new(VX, VY, 260, 132), "the default sheet covers the whole view");
         });
     }
 
@@ -1624,16 +1645,16 @@ mod tests {
         let small = grid::with_surface((grid::SCREEN_W, grid::SCREEN_H), || (tool_cell(11), pattern_cell(), fill_cell()));
         grid::with_surface((640, 340), || {
             assert_eq!((tool_cell(11), pattern_cell(), fill_cell()), small, "the cells keep their size and place");
-            assert_eq!((vw(), vh()), (640 - 48, 340 - 26));
+            assert_eq!((vw(), vh()), (640 - 44 - grid::scroll_w(), 340 - 26 - 12));
             let (f, hb) = (frame_rect(), Paint::hbar_rect());
             assert_eq!(hb.y(), f.bottom() + 1);
             assert_eq!(hb.bottom(), grid::frame_bottom());
-            assert!(vbar_x() >= f.right() + 2 && vbar_x() + grid::SCROLL_W < grid::sw());
+            assert!(vbar_x() >= f.right() + 2 && vbar_x() + grid::scroll_w() < grid::sw());
             // 592 px is wider than the 512 px sheet: no sideways scrolling, and the view only takes
             // presses where the sheet is.
             let p = Paint::new(std::env::temp_dir());
-            assert_eq!(p.max_scroll(), (0, 342 - 314));
-            assert_eq!(p.shown(), Rect::new(VX, VY, 512, 314));
+            assert_eq!(p.max_scroll(), (0, 342 - 302));
+            assert_eq!(p.shown(), Rect::new(VX, VY, 512, 302));
         });
         // Big enough for the whole sheet: nothing scrolls, both bars show everything.
         grid::with_surface((800, 480), || {
@@ -1665,7 +1686,8 @@ mod tests {
                 p.cursor = (511, 341);
                 p.kb_move(0, 0);
                 assert_eq!((p.sx, p.sy), (512 - vw() / 2, 342 - vh() / 2));
-                assert_eq!(p.to_sheet(VX + vw() - 1, VY + vh() - 1), (511, 341));
+                // (An odd view width at 2x shows half a column past the sheet's edge.)
+                assert_eq!(p.to_sheet(VX + vw() - 1, VY + vh() - 1), (p.sx + (vw() - 1) / 2, 341));
                 grid::with_surface((1200, 800), || {
                     p.pointer(up(0, 0), ctx);
                     assert_eq!((p.sx, p.sy), (0, 0));
@@ -1919,6 +1941,70 @@ mod tests {
             assert!(p.modal.is_none() && p.bm.ink_count() == 1);
             assert!(!p.request_close());
             assert_eq!(key(p, ctx, Keycode::D), AppAction::Quit, "Don't Save leaves");
+        });
+    }
+
+    #[test]
+    fn a_file_opened_from_outside_asks_before_replacing_unsaved_work() {
+        run(|p, ctx| {
+            let dot = |p: &mut Paint| {
+                p.pointer(down(VX + 3, VY + 3), ctx);
+                p.pointer(up(VX + 3, VY + 3), ctx);
+            };
+            std::fs::create_dir_all(&p.dir).unwrap();
+            let (mine, other) = (p.dir.join("mine.png"), p.dir.join("other.png"));
+            std::fs::write(&mine, Bitmap::new(40, 30).to_png()).unwrap();
+            std::fs::write(&other, Bitmap::new(50, 20).to_png()).unwrap();
+            if crate::imgload::load_rgb24(&other).is_err() {
+                eprintln!("skipped: no PNG support here");
+                return;
+            }
+            // Nothing to lose: it opens at once.
+            LauncherApp::open_path(p, &mine).unwrap();
+            assert!(p.modal.is_none() && p.file_name() == "mine");
+            dot(p);
+            // A file that cannot be opened is refused without a question and changes nothing.
+            assert!(LauncherApp::open_path(p, &p.dir.join("none.png")).is_err());
+            assert!(p.dirty && p.modal.is_none() && p.bm.ink_count() == 1);
+            // Cancel keeps the picture, its name and Undo.
+            LauncherApp::open_path(p, &other).unwrap();
+            assert!(matches!(p.modal, Some(Modal::Unsaved { .. })));
+            key(p, ctx, Keycode::Escape);
+            assert!(p.dirty && p.modal.is_none() && p.bm.ink_count() == 1 && p.file_name() == "mine");
+            assert!(p.undo() && p.redo());
+            // Save writes the old picture, then opens the new one.
+            LauncherApp::open_path(p, &other).unwrap();
+            key(p, ctx, Keycode::S);
+            assert_eq!(Bitmap::from_png(&std::fs::read(&mine).unwrap()).unwrap().ink_count(), 1);
+            assert!(!p.dirty && p.file_name() == "other");
+            // Don't Save opens it and leaves the old file alone.
+            dot(p);
+            LauncherApp::open_path(p, &mine).unwrap();
+            key(p, ctx, Keycode::D);
+            assert_eq!(Bitmap::from_png(&std::fs::read(&other).unwrap()).unwrap().ink_count(), 0);
+            assert!(!p.dirty && p.file_name() == "mine");
+            // The file went away while the question was up: the picture stays, still unsaved.
+            dot(p);
+            LauncherApp::open_path(p, &other).unwrap();
+            std::fs::remove_file(&other).unwrap();
+            key(p, ctx, Keycode::D);
+            assert!(matches!(p.modal, Some(Modal::Error(_))));
+            assert!(p.dirty && p.file_name() == "mine");
+        });
+    }
+
+    #[test]
+    fn dont_save_then_leaving_the_open_list_keeps_the_picture_unsaved() {
+        run(|p, ctx| {
+            std::fs::create_dir_all(&p.dir).unwrap();
+            std::fs::write(p.dir.join("a.png"), Bitmap::new(8, 8).to_png()).unwrap();
+            p.pointer(down(VX + 3, VY + 3), ctx);
+            p.pointer(up(VX + 3, VY + 3), ctx);
+            ctrl(p, ctx, Keycode::O);
+            key(p, ctx, Keycode::D);
+            assert!(matches!(p.modal, Some(Modal::Pick { .. })));
+            key(p, ctx, Keycode::Escape);
+            assert!(p.bm.ink_count() == 1 && !p.request_close(), "still there, so still asked about");
         });
     }
 

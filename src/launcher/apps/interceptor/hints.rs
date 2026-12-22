@@ -233,7 +233,7 @@ pub(super) fn footer_h() -> i32 {
 }
 
 pub(super) fn footer_rect() -> Rect {
-    Rect::new(LIST_X, body_end(), list_w().max(0) as u32 + grid::SCROLL_W as u32 + 4, footer_h() as u32)
+    Rect::new(LIST_X, body_end(), list_w().max(0) as u32 + grid::scroll_w() as u32 + 4, footer_h() as u32)
 }
 
 /// Pixels between a key cap and its text, and between two hints.

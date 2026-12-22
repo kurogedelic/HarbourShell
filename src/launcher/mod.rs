@@ -7,6 +7,7 @@ pub mod apps;
 pub mod calc;
 pub mod desk;
 pub mod dialogs;
+pub mod docicon;
 pub mod desktop_entry;
 pub mod feed;
 pub mod fileops;

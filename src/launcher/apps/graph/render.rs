@@ -203,6 +203,9 @@ pub struct Job {
     pos: usize,
     /// Curves: the previous point, in pixels.
     last: Option<(f64, f64)>,
+    /// A function plot: the formulas that are drawn (by index), and which of them is being drawn now.
+    curves: Vec<usize>,
+    curve: usize,
     /// Terrain: the height of every pixel.
     heights: Vec<f64>,
     /// Voronoi: every cell's point and shade.
@@ -231,6 +234,8 @@ impl Job {
             pass: 0,
             pos: 0,
             last: None,
+            curves: doc.visible(),
+            curve: 0,
             heights: Vec::new(),
             sites: Vec::new(),
             starts: Vec::new(),
@@ -322,7 +327,8 @@ impl Job {
         }
         let px = (self.frame.w * self.frame.h).max(1) as f32;
         match self.mode {
-            Mode::Function | Mode::Polar | Mode::Parametric => self.pos as f32 / self.samples().max(1) as f32,
+            Mode::Function => (self.curve * self.samples() + self.pos) as f32 / (self.curves.len().max(1) * self.samples().max(1)) as f32,
+            Mode::Polar | Mode::Parametric => self.pos as f32 / self.samples().max(1) as f32,
             Mode::Terrain => (self.pass as f32 + self.pos as f32 / px) / 2.0,
             Mode::Voronoi => self.pos as f32 / px,
             Mode::Field => match self.pass {
@@ -346,6 +352,17 @@ impl Job {
     fn curve_step(&mut self) -> i64 {
         let n = self.samples();
         if self.pos > n {
+            // A function plot goes on to its next formula; the others are done.
+            if self.mode == Mode::Function && self.curve + 1 < self.curves.len() {
+                self.curve += 1;
+                self.pos = 0;
+                self.last = None;
+                return 1;
+            }
+            self.finish();
+            return 1;
+        }
+        if self.mode == Mode::Function && self.curves.is_empty() {
             self.finish();
             return 1;
         }
@@ -354,7 +371,7 @@ impl Job {
             Mode::Function => {
                 let x = self.frame.to_plane(k * self.frame.w as f64 - 0.5, 0.0).0;
                 self.vars[X] = x;
-                (x, self.progs[0].eval(&self.vars, self.seed))
+                (x, self.progs[self.curves[self.curve]].eval(&self.vars, self.seed))
             }
             Mode::Polar => {
                 let th = k * self.set.turns * std::f64::consts::TAU;
@@ -372,6 +389,18 @@ impl Job {
         // also how a jump to infinity (tan at pi/2) breaks the curve.
         let far = 4.0 * (self.frame.w + self.frame.h) as f64;
         let ok = p.0.is_finite() && p.1.is_finite() && p.0.abs() < far && p.1.abs() < far;
+        // Each formula has its own line: the first is solid, the second dashed, the third dotted,
+        // and so on round again (the pen is lifted in the gaps).
+        let drawn = match self.curves.get(self.curve).copied().unwrap_or(0) % 3 {
+            1 => (self.pos / 8) % 2 == 0,
+            2 => self.pos % 6 == 0,
+            _ => true,
+        } || self.mode != Mode::Function;
+        if ok && !drawn {
+            self.last = None;
+            self.pos += 1;
+            return 1;
+        }
         if ok {
             let to = (p.0.round() as i64, p.1.round() as i64);
             match self.last {

@@ -264,12 +264,17 @@ impl Default for View {
     }
 }
 
+/// Formulas a function plot may hold.
+pub const MAX_CURVES: usize = 8;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Doc {
     pub title: String,
     pub mode: Mode,
-    /// One per [`Mode::slots`], in that order.
+    /// One per [`Mode::slots`], in that order; a function plot may have up to [`MAX_CURVES`] of them.
     pub formulas: Vec<String>,
+    /// Per formula: drawn or not (the checkbox in the list). Always as long as `formulas`.
+    pub hidden: Vec<bool>,
     pub params: Vec<Param>,
     pub seed: u32,
     pub view: View,
@@ -279,6 +284,22 @@ pub struct Doc {
 }
 
 impl Doc {
+    /// True when the number of formulas is the user's (a function plot's list).
+    pub fn is_list(&self) -> bool {
+        self.mode == Mode::Function
+    }
+
+    /// The name on the left of formula `i`.
+    pub fn slot_name(&self, i: usize) -> &'static str {
+        let s = self.mode.slots();
+        s.get(i).or(s.last()).copied().unwrap_or("y")
+    }
+
+    /// The formulas that are drawn (a hidden one is skipped), by index.
+    pub fn visible(&self) -> Vec<usize> {
+        (0..self.formulas.len()).filter(|i| !self.hidden.get(*i).copied().unwrap_or(false)).collect()
+    }
+
     pub fn param(&self, name: &str) -> Option<f64> {
         self.params.iter().find(|p| p.name == name).map(|p| p.value)
     }
@@ -353,8 +374,12 @@ impl Doc {
         let mut o = String::from("harbour-graph 1\n");
         o += &format!("title: {}\n", self.title);
         o += &format!("mode: {}\n", self.mode.id());
-        for (slot, f) in self.mode.slots().iter().zip(&self.formulas) {
-            o += &format!("{slot} = {f}\n");
+        for (i, f) in self.formulas.iter().enumerate() {
+            o += &format!("{} = {f}\n", self.slot_name(i));
+        }
+        let off: Vec<String> = self.hidden.iter().enumerate().filter(|(_, h)| **h).map(|(i, _)| i.to_string()).collect();
+        if !off.is_empty() {
+            o += &format!("off: {}\n", off.join(" "));
         }
         for p in &self.params {
             o += &format!("param: {} {} {} {}{}\n", p.name, fmt_full(p.value), fmt_full(p.min), fmt_full(p.max), if p.int { " int" } else { "" });
@@ -378,6 +403,7 @@ impl Doc {
         let mut formulas: Vec<(String, String)> = Vec::new();
         let mut params = Vec::new();
         let (mut seed, mut view, mut grid, mut t, mut speed) = (1u32, View::default(), false, 0.0, 1.0);
+        let mut off: Vec<usize> = Vec::new();
         let num = |s: &str| s.parse::<f64>().ok().filter(|v| v.is_finite());
         for l in lines {
             let colon = l.find(':');
@@ -401,6 +427,7 @@ impl Doc {
                 "mode" => mode = Mode::from_id(val),
                 "seed" => seed = val.parse().unwrap_or(1),
                 "grid" => grid = val == "on",
+                "off" => off = w.iter().filter_map(|v| v.parse().ok()).collect(),
                 "view" if w.len() == 3 => {
                     if let (Some(cx), Some(cy), Some(span)) = (num(w[0]), num(w[1]), num(w[2])) {
                         view = View { cx, cy, span: span.clamp(1e-6, 1e6) };
@@ -421,12 +448,18 @@ impl Doc {
             }
         }
         let mode = mode.ok_or("The file names no drawing mode")?;
-        let formulas = mode
-            .slots()
-            .iter()
-            .map(|slot| formulas.iter().find(|(n, _)| n == slot).map(|(_, f)| f.clone()).unwrap_or_else(|| "0".into()))
-            .collect();
-        let mut d = Doc { title, mode, formulas, params, seed, view, grid, speed };
+        let formulas: Vec<String> = if mode == Mode::Function {
+            // A function plot holds every `y = ...` line, in order (at least one).
+            let all: Vec<String> = formulas.iter().filter(|(n, _)| n == "y").map(|(_, f)| f.clone()).take(MAX_CURVES).collect();
+            if all.is_empty() { vec!["0".into()] } else { all }
+        } else {
+            mode.slots()
+                .iter()
+                .map(|slot| formulas.iter().find(|(n, _)| n == slot).map(|(_, f)| f.clone()).unwrap_or_else(|| "0".into()))
+                .collect()
+        };
+        let hidden = (0..formulas.len()).map(|i| off.contains(&i)).collect();
+        let mut d = Doc { title, mode, formulas, hidden, params, seed, view, grid, speed };
         d.sync_params();
         Ok((d, t))
     }
@@ -506,6 +539,22 @@ mod tests {
         let (d, _) = Doc::from_text("harbour-graph 1\ntitle: a=b: c\nmode: function\ny = x\n").unwrap();
         assert_eq!(d.title, "a=b: c");
         assert_eq!(d.formulas, ["x"]);
+    }
+
+    #[test]
+    fn a_function_plot_holds_many_formulas_and_remembers_the_hidden_ones() {
+        let text = "harbour-graph 1\nmode: function\ny = sin(x)\ny = a*x\ny = x^2\noff: 1\nview: 0 0 4\n";
+        let (d, _) = Doc::from_text(text).unwrap();
+        assert_eq!(d.formulas, ["sin(x)", "a*x", "x^2"]);
+        assert_eq!(d.hidden, [false, true, false]);
+        assert_eq!(d.visible(), [0, 2]);
+        assert_eq!(d.slot_name(2), "y");
+        assert!(d.params.iter().any(|p| p.name == "a"), "a hidden formula still has its sliders");
+        let back = Doc::from_text(&d.to_text(0.0)).unwrap().0;
+        assert_eq!(back, d);
+        // Other modes still read one formula per slot.
+        let (p, _) = Doc::from_text("harbour-graph 1\nmode: parametric\nx = sin(u)\ny = cos(u)\ny = 7\n").unwrap();
+        assert_eq!(p.formulas, ["sin(u)", "cos(u)"]);
     }
 
     #[test]

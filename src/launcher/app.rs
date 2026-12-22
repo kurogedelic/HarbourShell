@@ -53,6 +53,11 @@ pub trait LauncherApp {
     /// Shown in the window title.
     fn title(&self) -> String;
 
+    /// The title bar's text, when it says more than the app's name (Files: the folder shown).
+    fn window_title(&self) -> String {
+        self.title()
+    }
+
     /// App-specific menu entries; the host appends "Quit".
     fn menu(&self) -> Vec<MenuItem> {
         Vec::new()
@@ -80,7 +85,10 @@ pub trait LauncherApp {
         false
     }
 
-    /// Open this file (another app asked via [`AppAction::Open`]). Called right after `make`.
+    /// Open this file (another app or the desk asked, see [`AppAction::Open`]). Called right after
+    /// `make`, and also on an app that is already open: it must then never drop unsaved work. Such an
+    /// app checks the file, asks "Save changes?" and returns `Ok`; the file opens after Save or
+    /// Don't Save, and Cancel keeps everything. `Err` = the file cannot be opened, nothing changed.
     fn open_path(&mut self, _path: &Path) -> Result<(), String> {
         Err("This app cannot open files".into())
     }
@@ -99,6 +107,28 @@ pub trait LauncherApp {
     fn pointer(&mut self, _ev: PointerEvent, _ctx: &Ctx) -> AppAction {
         AppAction::None
     }
+
+    /// The keys held for the mouse press that follows: Cmd / Ctrl (`toggle`) and Shift.
+    fn click_mods(&mut self, _toggle: bool, _shift: bool) {}
+
+    /// Files being dragged with the mouse right now (empty: no drag).
+    fn dragged(&self) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+
+    /// The pointer of this app's drag is outside its window (the host shows it, and takes the drop).
+    fn drag_outside(&mut self) {}
+
+    /// Forget the drag: it was dropped somewhere else.
+    fn drag_end(&mut self) {}
+
+    /// The folder that files dropped at (x, y) of this window would go into (None: it takes none).
+    fn drop_dir(&self, _x: i32, _y: i32) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// Files from another window are held over (x, y), or have left (None).
+    fn drag_over(&mut self, _at: Option<(i32, i32)>) {}
 
     /// This app's keys for Help (Harbour menu > Help): (key, what it does), in English (translated
     /// when shown). Empty = Help shows only the keys every screen shares.
@@ -127,6 +157,12 @@ pub trait LauncherApp {
     /// True while the app wants the host's pointer drawing hidden (a game that shows the pointer
     /// position some other way, like the original's HideCursor during play).
     fn hides_pointer(&self) -> bool {
+        false
+    }
+
+    /// True when the app keeps the bottom-right 16 x 16 cell of its window free (its scroll bar stops
+    /// above it): the desk draws the resize grip there as a solid box. Otherwise the grip is a ghost.
+    fn resize_cell(&self) -> bool {
         false
     }
 

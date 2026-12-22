@@ -649,12 +649,40 @@ impl Tabs<'_> {
     }
 }
 
+/// A raised edge just inside `r`: light along the top and left, dark along the bottom and right
+/// (swap the two for a sunken one).
+pub fn bevel(c: &mut Canvas, r: Rect, light: Color, dark: Color) {
+    let (x0, y0, x1, y1) = (r.x(), r.y(), r.right() - 1, r.bottom() - 1);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    ui::line(c, x0, y1, x1, y1, dark);
+    ui::line(c, x1, y0, x1, y1, dark);
+    ui::line(c, x0, y0, x1 - 1, y0, light);
+    ui::line(c, x0, y0, x0, y1 - 1, light);
+}
+
+/// `r` less one pixel on every side.
+fn inset(r: Rect) -> Rect {
+    Rect::new(r.x() + 1, r.y() + 1, r.width().saturating_sub(2), r.height().saturating_sub(2))
+}
+
+/// The plate and text colours of a chosen menu entry: inverted, or the selection on a raised theme.
+fn menu_choice(tm: &ThemeManager) -> Selection {
+    if tm.relief().is_some() { selection(tm) } else { Selection { bg: tm.get_color("foreground"), fg: tm.get_color("widget_face_active") } }
+}
+
 /// A framed card: solid 1 px drop shadow, a surface face and a
 /// 2 px outline. Dialogs, alerts, the launch screen and toasts all use it.
 pub fn draw_panel(c: &mut Canvas, tm: &ThemeManager, r: Rect) {
     let ink = tm.get_color("foreground");
     hard_shadow(c, r, ink);
     ui::fill_rect(c, r, tm.get_color("widget_face_active"));
+    if let Some(rl) = tm.relief() {
+        ui::draw_rect(c, r, ink);
+        bevel(c, inset(r), rl.light, rl.dark);
+        return;
+    }
     ui::draw_rect_thick(c, r, ink);
 }
 
@@ -723,8 +751,9 @@ pub struct BtnState {
 /// `disabled` greys the label with a dither.
 pub fn draw_button(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, r: Rect, label: &str, st: BtnState) {
     let ink = tm.get_color("foreground");
-    // Buttons are white (the theme's icon white) like the calculator keys.
-    let surface = tm.get_color("icon_white");
+    // Buttons are white (the theme's icon white) like the calculator keys; raised ones the window's grey.
+    let relief = tm.relief();
+    let surface = tm.get_color(if relief.is_some() { "widget_face" } else { "icon_white" });
     let hover = tm.get_color("accent_soft");
     let faint = tm.get_color("text_faint");
     if st.default && !st.disabled {
@@ -743,6 +772,9 @@ pub fn draw_button(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, r: Rect, 
     // of the notch by 1 px.
     ui::fill_rect(c, Rect::new(r.x() + 1, r.y(), r.width().saturating_sub(2), r.height()), face);
     ui::fill_rect(c, Rect::new(r.x(), r.y() + 1, r.width(), r.height().saturating_sub(2)), face);
+    if let Some(rl) = relief.filter(|_| !st.pressed && !st.disabled) {
+        bevel(c, inset(r), rl.light, rl.dark);
+    }
     rounded_frame(c, r, if st.disabled { faint } else { ink });
     let fg = if st.pressed && !st.disabled {
         surface
@@ -872,6 +904,28 @@ impl<'a> Field<'a> {
     }
 }
 
+/// A password as stars. While it is typed at its end (`caret` after the last character) that
+/// character shows, so a slip on a small keyboard can be seen.
+fn mask(text: &str, caret: Option<usize>) -> String {
+    let n = text.chars().count();
+    match text.chars().last() {
+        Some(last) if caret == Some(n) => "*".repeat(n - 1) + &last.to_string(),
+        _ => "*".repeat(n),
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    #[test]
+    fn only_the_character_just_typed_shows() {
+        assert_eq!(super::mask("secreth", Some(7)), "******h");
+        assert_eq!(super::mask("secreth", Some(3)), "*******", "the caret is elsewhere");
+        assert_eq!(super::mask("secreth", None), "*******", "not being typed");
+        assert_eq!(super::mask("", Some(0)), "");
+        assert_eq!(super::mask("パス", Some(2)), "*ス");
+    }
+}
+
 pub fn draw_field(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, r: Rect, f: &Field) {
     let ink = f.ink.unwrap_or_else(|| tm.get_color("foreground"));
     let fill = f.fill.unwrap_or_else(|| tm.get_color("surface_sunken"));
@@ -888,7 +942,7 @@ pub fn draw_field(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, r: Rect, f
     if room <= 0 {
         return;
     }
-    let shown: String = if f.masked { "*".repeat(f.text.chars().count()) } else { f.text.to_string() };
+    let shown: String = if f.masked { mask(f.text, f.caret) } else { f.text.to_string() };
     let col = f.caret.map(|k| k.min(shown.chars().count()));
     let before_w = col.map_or(0, |k| fs.measure_text(&shown.chars().take(k).collect::<String>()));
     let shift = (before_w - (room - 2)).max(0);
@@ -1119,10 +1173,8 @@ impl ScrollBar {
         (pos as usize * max_off + span as usize / 2) / span as usize
     }
 
-    /// Always drawn (the thumb fills the track when everything fits), so a screen keeps the same
-    /// layout whether or not it scrolls; only `hit` ignores a bar that is not needed.
     pub fn draw(&self, c: &mut Canvas, tm: &ThemeManager, active: Option<SbPart>) {
-        self.paint(c, tm.get_color("foreground"), tm.get_color("widget_face_active"), tm.get_color("surface_sunken"), tm.get_color("line"), active);
+        self.paint(c, tm.get_color("foreground"), tm.get_color("widget_face_active"), tm.get_color("surface_sunken"), tm.get_color("line"), active, tm.relief());
     }
 
     /// [`ScrollBar::draw`] on a page of colour `page` that is not `home_bg` (Infoscope's face):
@@ -1132,29 +1184,200 @@ impl ScrollBar {
         let ink = rule_ink(tm, page);
         let line = tm.get_color("line");
         let line = if stands_out(tm, line, page) { line } else { ink };
-        self.paint(c, ink, page, page, line, active);
+        self.paint(c, ink, page, page, line, active, None);
     }
 
-    fn paint(&self, c: &mut Canvas, ink: Color, surface: Color, well: Color, line: Color, active: Option<SbPart>) {
+    /// Always drawn, so a screen keeps the same layout whether or not it scrolls; only `hit` ignores a
+    /// bar that is not needed. Then the track shows no thumb and the arrows are in the track's lighter
+    /// tone. The two end boxes are squares of the bar's width, set apart from the thumb by the track.
+    fn paint(&self, c: &mut Canvas, ink: Color, surface: Color, well: Color, line: Color, active: Option<SbPart>, relief: Option<crate::theme::Relief>) {
+        let live = self.needed();
         let t = self.track();
-        dither::fill_two_tone(c, t, well, line, Pattern::Half);
         let a = self.arrow_h();
+        // Bevels need room: a bar narrower than 8 px stays flat.
+        let relief = relief.filter(|_| a >= 8);
+        match relief {
+            // A sunken groove; without anything to scroll just the window's grey.
+            Some(rl) if live => {
+                ui::fill_rect(c, t, line);
+                ui::fill_rect(c, Rect::new(t.x() + 2, t.y(), t.width().saturating_sub(3), t.height()), mix(line, rl.light, 40));
+            }
+            Some(_) => ui::fill_rect(c, t, surface),
+            None => dither::fill_two_tone(c, t, well, line, Pattern::Half),
+        }
+        // The track's side rules (the boxes and the thumb draw theirs).
+        ui::fill_rect(c, Rect::new(t.x(), t.y(), 1, t.height()), ink);
+        ui::fill_rect(c, Rect::new(t.x() + t.width() as i32 - 1, t.y(), 1, t.height()), ink);
+        // Arrow boxes: square, a solid triangle in a box of 9 and more, in a smaller one just a bar
+        // along the edge the arrow points to (a triangle would fill a box of 4 solid).
+        let base = (a * 5 / 12).max(3) | 1;
+        let height = (base + 1) / 2;
         for (i, (y, up)) in [(self.rect.y(), true), (self.rect.y() + self.rect.height() as i32 - a, false)].into_iter().enumerate() {
             let r = Rect::new(self.rect.x(), y, a as u32, a as u32);
-            let pressed = active == Some(if i == 0 { SbPart::Up } else { SbPart::Down });
+            let pressed = live && active == Some(if i == 0 { SbPart::Up } else { SbPart::Down });
             ui::fill_rect(c, r, if pressed { ink } else { surface });
-            ui::draw_rect(c, r, ink);
-            c.set_draw_color(if pressed { surface } else { ink });
-            let (cx, cy) = (r.x() + a / 2, r.y() + a / 2);
-            for k in 0..2 {
-                let (ax, ay) = if up { (cx - 1 + k, cy - k) } else { (cx - 1 + k, cy + k) };
-                let _ = c.draw_line((ax - k, ay), (ax + k + 1 - k, ay));
+            if let Some(rl) = relief.filter(|_| live && !pressed) {
+                bevel(c, inset(r), rl.light, rl.dark);
             }
-            let _ = c.draw_point((cx, if up { cy - 1 } else { cy + 1 }));
+            ui::draw_rect(c, r, ink);
+            c.set_draw_color(if pressed { surface } else if live { ink } else { line });
+            if a >= 9 {
+                let (cx, top) = (r.x() + a / 2, r.y() + (a - height) / 2);
+                for k in 0..height {
+                    let half = if up { k } else { height - 1 - k };
+                    let _ = c.draw_line((cx - half, top + k), (cx + half, top + k));
+                }
+            } else {
+                let bar_y = if up { r.y() + 1 } else { r.y() + a - 2 };
+                let _ = c.draw_line((r.x() + 1, bar_y), (r.x() + a - 2, bar_y));
+            }
+        }
+        if live {
+            // At an end of the track the thumb keeps one dither row clear of the box, so each box
+            // stays a square of its own.
+            let th = self.thumb();
+            let up = i32::from(th.y() <= t.y());
+            let down = i32::from(th.y() + th.height() as i32 >= t.y() + t.height() as i32);
+            let r = Rect::new(th.x(), th.y() + up, th.width(), (th.height() as i32 - up - down).max(3) as u32);
+            if let Some(rl) = relief {
+                // A lavender block with a grip of three ridges.
+                let held = active == Some(SbPart::Thumb);
+                ui::fill_rect(c, r, if held { mix(rl.thumb, ink, 30) } else { rl.thumb });
+                bevel(c, inset(r), mix(rl.thumb, rl.light, 60), mix(rl.thumb, ink, 30));
+                if r.height() >= 14 {
+                    let (x0, x1, y) = (r.x() + 4, r.right() - 5, r.y() + r.height() as i32 / 2 - 3);
+                    for k in 0..3 {
+                        ui::line(c, x0, y + 2 * k, x1 - 1, y + 2 * k, mix(rl.thumb, rl.light, 60));
+                        ui::line(c, x0 + 1, y + 2 * k + 1, x1, y + 2 * k + 1, mix(rl.thumb, ink, 45));
+                    }
+                }
+            } else {
+                ui::fill_rect(c, r, if active == Some(SbPart::Thumb) { ink } else { surface });
+            }
+            ui::draw_rect(c, r, ink);
+        }
+    }
+}
+
+/// `a` moved `pct` percent of the way to `b`.
+fn mix(a: Color, b: Color, pct: i32) -> Color {
+    let f = |a: u8, b: u8| (a as i32 + (b as i32 - a as i32) * pct / 100) as u8;
+    Color::RGB(f(a.r, b.r), f(a.g, b.g), f(a.b, b.b))
+}
+
+// ----------------------------------------------------------------- horizontal scroll bar
+
+/// The sideways twin of [`ScrollBar`]: square boxes at both ends (the bar's height), the thumb in
+/// between. `Up` / `PageUp` mean left, `Down` / `PageDown` right.
+pub struct HScrollBar {
+    pub rect: Rect,
+    pub total: usize,
+    pub visible: usize,
+    pub offset: usize,
+}
+
+impl HScrollBar {
+    pub fn new(rect: Rect, total: usize, visible: usize, offset: usize) -> Self {
+        Self { rect, total, visible, offset }
+    }
+
+    pub fn needed(&self) -> bool {
+        self.total > self.visible
+    }
+
+    fn box_w(&self) -> i32 {
+        self.rect.height() as i32
+    }
+
+    fn track(&self) -> Rect {
+        let a = self.box_w();
+        Rect::new(self.rect.x() + a, self.rect.y(), (self.rect.width() as i32 - 2 * a).max(1) as u32, self.rect.height())
+    }
+
+    pub fn thumb(&self) -> Rect {
+        let t = self.track();
+        let max_off = self.total.saturating_sub(self.visible).max(1);
+        let len = ((t.width() as usize * self.visible) / self.total.max(1)).clamp(8, t.width() as usize) as i32;
+        let span = t.width() as i32 - len;
+        let x = t.x() + (span as usize * self.offset.min(max_off) / max_off) as i32;
+        Rect::new(x, t.y(), len as u32, t.height())
+    }
+
+    pub fn hit(&self, x: i32, y: i32) -> Option<SbPart> {
+        if !contains(self.rect, x, y) || !self.needed() {
+            return None;
+        }
+        let a = self.box_w();
+        if x < self.rect.x() + a {
+            return Some(SbPart::Up);
+        }
+        if x >= self.rect.x() + self.rect.width() as i32 - a {
+            return Some(SbPart::Down);
         }
         let th = self.thumb();
-        ui::fill_rect(c, th, if active == Some(SbPart::Thumb) { ink } else { surface });
-        ui::draw_rect(c, th, ink);
+        Some(if contains(th, x, y) {
+            SbPart::Thumb
+        } else if x < th.x() {
+            SbPart::PageUp
+        } else {
+            SbPart::PageDown
+        })
+    }
+
+    /// What a press at (x, y) does: the new offset and whether a thumb drag starts.
+    pub fn press(&self, x: i32, y: i32) -> Option<(usize, bool)> {
+        let max_off = self.total.saturating_sub(self.visible);
+        let page = self.visible.max(1);
+        Some(match self.hit(x, y)? {
+            SbPart::Up => (self.offset.saturating_sub(1), false),
+            SbPart::Down => ((self.offset + 1).min(max_off), false),
+            SbPart::PageUp => (self.offset.saturating_sub(page), false),
+            SbPart::PageDown => ((self.offset + page).min(max_off), false),
+            SbPart::Thumb => (self.offset, true),
+        })
+    }
+
+    /// Offset that puts the thumb's centre at screen x (for dragging).
+    pub fn offset_for_x(&self, x: i32) -> usize {
+        let t = self.track();
+        let th = self.thumb();
+        let span = (t.width() as i32 - th.width() as i32).max(1);
+        let pos = (x - t.x() - th.width() as i32 / 2).clamp(0, span);
+        let max_off = self.total.saturating_sub(self.visible);
+        (pos as usize * max_off + span as usize / 2) / span as usize
+    }
+
+    pub fn draw(&self, c: &mut Canvas, tm: &ThemeManager, active: Option<SbPart>) {
+        let (ink, surface) = (tm.get_color("foreground"), tm.get_color("widget_face_active"));
+        let (well, line) = (tm.get_color("surface_sunken"), tm.get_color("line"));
+        let live = self.needed();
+        let t = self.track();
+        let a = self.box_w();
+        dither::fill_two_tone(c, t, well, line, Pattern::Half);
+        ui::fill_rect(c, Rect::new(t.x(), t.y(), t.width(), 1), ink);
+        ui::fill_rect(c, Rect::new(t.x(), t.y() + t.height() as i32 - 1, t.width(), 1), ink);
+        let base = (a * 5 / 12).max(3) | 1;
+        let depth = (base + 1) / 2;
+        for (i, (x, left)) in [(self.rect.x(), true), (self.rect.x() + self.rect.width() as i32 - a, false)].into_iter().enumerate() {
+            let r = Rect::new(x, self.rect.y(), a as u32, a as u32);
+            let pressed = live && active == Some(if i == 0 { SbPart::Up } else { SbPart::Down });
+            ui::fill_rect(c, r, if pressed { ink } else { surface });
+            ui::draw_rect(c, r, ink);
+            c.set_draw_color(if pressed { surface } else if live { ink } else { line });
+            let (cy, x0) = (r.y() + a / 2, r.x() + (a - depth) / 2);
+            for k in 0..depth {
+                let half = if left { k } else { depth - 1 - k };
+                let _ = c.draw_line((x0 + k, cy - half), (x0 + k, cy + half));
+            }
+        }
+        if live {
+            let th = self.thumb();
+            let l = i32::from(th.x() <= t.x());
+            let r = i32::from(th.x() + th.width() as i32 >= t.x() + t.width() as i32);
+            let rc = Rect::new(th.x() + l, th.y(), (th.width() as i32 - l - r).max(3) as u32, th.height());
+            ui::fill_rect(c, rc, if active == Some(SbPart::Thumb) { ink } else { surface });
+            ui::draw_rect(c, rc, ink);
+        }
     }
 }
 
@@ -1329,13 +1552,14 @@ fn draw_menu_list(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, r: Rect, i
     hard_shadow(c, r, ink);
     ui::fill_rect(c, r, surface);
     ui::draw_rect(c, r, ink);
+    let choice = menu_choice(tm);
     for (i, label) in items.iter().enumerate() {
         let row = Rect::new(r.x() + 1, r.y() + 1 + i as i32 * grid::ROW_H, r.width() - 2, grid::ROW_H as u32);
         let hi = i == highlight;
         if hi {
-            ui::fill_rect(c, row, ink);
+            ui::fill_rect(c, row, choice.bg);
         }
-        let fg = if hi { surface } else { ink };
+        let fg = if hi { choice.fg } else { ink };
         if current == Some(i) {
             c.set_draw_color(fg);
             for (dx, dy) in [(0, 0), (1, 1), (2, 2), (3, 1), (4, 0), (5, -1), (6, -2)] {
@@ -1472,6 +1696,10 @@ impl AppMenu {
         dither::fill(c, Rect::new(r.x() + 2, r.y() + 2, r.width(), r.height()), tm.get_color("widget_shadow"), Pattern::Half);
         ui::fill_rect(c, r, surface);
         ui::draw_rect(c, r, ink);
+        if let Some(rl) = tm.relief() {
+            bevel(c, inset(r), rl.light, rl.dark);
+        }
+        let choice = menu_choice(tm);
         if self.columns() == 2 {
             let x = r.x() + self.column_width(fs);
             ui::line(c, x, r.y() + 2, x, r.bottom() - 3, line);
@@ -1483,9 +1711,9 @@ impl AppMenu {
             }
             let hi = i == self.cursor;
             if hi {
-                ui::fill_rect(c, row, ink);
+                ui::fill_rect(c, row, choice.bg);
             }
-            fs.draw_text(c, row.x() + 8, row.y() + 1, &i18n::tr_s(&item.label), if hi { surface } else { ink });
+            fs.draw_text(c, row.x() + 8, row.y() + 1, &i18n::tr_s(&item.label), if hi { choice.fg } else { ink });
         }
     }
 }

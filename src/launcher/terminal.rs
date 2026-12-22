@@ -608,10 +608,10 @@ impl Terminal {
     pub fn draw(&mut self, c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager) {
         self.fit();
         let ink = tm.get_color("foreground");
-        let paper = tm.get_color("widget_face_active");
+        let paper = tm.get_color("list_bg");
         let area = Rect::new(0, BAR_H, crate::chrome::screen_w(), crate::chrome::screen_h() - BAR_H as u32);
-        ui::fill_rect(c, area, paper);
-        crate::grid::draw_app_frame(c, crate::grid::app_frame().y(), ink, None);
+        ui::fill_rect(c, area, tm.get_color("widget_face_active"));
+        crate::grid::draw_app_frame(c, crate::grid::app_frame().y(), ink, Some(paper));
         let ((x0, y0), _, _) = layout();
         for (y, row) in self.vt.grid.iter().enumerate() {
             for (x, cell) in row.iter().enumerate() {
@@ -630,8 +630,10 @@ impl Terminal {
                         Some(tf) if tf.has(cell.ch) && !wide => tf.draw_char_centered(c, px, py, cell.ch, CELL_W, color),
                         // Everything else (e.g. Japanese) falls back to M+, nudged up to fit the row.
                         _ => {
-                            let mut tmp = [0u8; 4];
-                            fs.draw_text(c, px, py - 1, cell.ch.encode_utf8(&mut tmp), color);
+                            if !fs.draw_cell(c, px, py - 1, cell.ch, color) {
+                                let mut tmp = [0u8; 4];
+                                fs.draw_text(c, px, py - 1, cell.ch.encode_utf8(&mut tmp), color);
+                            }
                         }
                     }
                 }

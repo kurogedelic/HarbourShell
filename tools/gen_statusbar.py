@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Build the status-bar icon atlas from hand-drawn drafts.
 
-Drafts live in assets/statusbar-src/<name>.png. Every icon is 12 x 12. An icon with several
+Drafts live in assets/statusbar-src/<name>.png, or in the folder given with --src. To change an
+icon, edit its draft and run this: the atlas is never edited by hand. Every icon is 12 x 12. An icon with several
 states ("animated": Wi-Fi, speaker, antenna, battery) is one horizontal strip, 12 px per frame
 in the order listed in ICONS below (e.g. wifi.png is 60 x 12: disabled, 0, 1, 2, 3).
 
@@ -16,7 +17,7 @@ Output:
   src/generated/statusbar.rs              the icon table (row per icon, frames across)
 The game tints the two masks with the theme's colours, so one atlas serves every theme.
 
-usage: gen_statusbar.py [--preview out.png]
+usage: gen_statusbar.py [--src dir] [--preview out.png]
 """
 # NOTE: the artwork sources (assets/icons-src/, assets/statusbar-src/) are kept private and are not in the public
 # repository; this tool only works on a machine that has them.
@@ -45,6 +46,8 @@ ICONS = [
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 src_dir = os.path.join(root, "assets", "statusbar-src")
+if "--src" in sys.argv:
+    src_dir = sys.argv[sys.argv.index("--src") + 1]
 out_dir = os.path.join(root, "assets", "images", "statusbar")
 cols = max(len(f) for _, _, f in ICONS)
 W, H = cols * SIZE, len(ICONS) * SIZE

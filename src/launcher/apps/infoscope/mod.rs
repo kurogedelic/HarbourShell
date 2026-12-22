@@ -821,7 +821,7 @@ fn draw_row(c: &mut Canvas, tm: &ThemeManager, p: &Paint, i: usize, selected: bo
 /// tab strip's rule and the bottom row's rule).
 fn bar_rect(first_row: usize, rows: usize) -> Rect {
     let top = LIST_Y + first_row as i32 * ROW;
-    Rect::new(crate::grid::scroll_x(), top + 1, crate::grid::SCROLL_W as u32, (rows as i32 * ROW - 2) as u32)
+    Rect::new(crate::grid::scroll_x(), top + 1, crate::grid::scroll_w() as u32, (rows as i32 * ROW - 2) as u32)
 }
 
 /// The shared scroll bar at the right edge of the list, on Infoscope's face; only when the list
@@ -1054,9 +1054,7 @@ impl Infoscope {
 }
 
 impl LauncherApp for Infoscope {
-    fn sizing(&self) -> crate::launcher::app::Sizing {
-        crate::launcher::app::Sizing::Flexible
-    }
+    // Laid out for the Cardputer's 320 x 170: a window keeps that size (the default, Fixed).
 
     fn help(&self) -> Vec<(String, String)> {
         let k = |a: &str, b: &str| (a.to_string(), b.to_string());
@@ -1682,9 +1680,9 @@ mod tests {
         a.cache.items.extend(more.iter().cloned());
         a.cache.items.extend(more);
         let sb = a.scrollbar().expect("24 headlines scroll");
-        assert_eq!(sb.rect, Rect::new(crate::grid::scroll_x(), LIST_Y + 1, 4, (list_rows() as i32 * ROW - 2) as u32));
+        assert_eq!(sb.rect, Rect::new(crate::grid::scroll_x(), LIST_Y + 1, 16, (list_rows() as i32 * ROW - 2) as u32));
         // Below the thumb: a page down; the selection comes along.
-        let (to, thumb) = sb.press(sb.rect.x(), sb.rect.bottom() - 8).unwrap();
+        let (to, thumb) = sb.press(sb.rect.x(), sb.rect.bottom() - 20).unwrap();
         assert!(!thumb);
         a.set_scroll(to);
         assert_eq!(a.items.scroll, list_rows());

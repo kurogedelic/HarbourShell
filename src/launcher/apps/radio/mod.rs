@@ -773,7 +773,7 @@ fn draw_rows(app: &Radio, c: &mut Canvas, ctx: &Ctx) {
         }
         widgets::draw_row_rule(c, tm, row);
     }
-    let sb = widgets::ScrollBar::new(Rect::new(SCROLL_X, top, 4, (BOTTOM - top) as u32), rows.len(), vis, app.scroll);
+    let sb = widgets::ScrollBar::new(Rect::new(SCROLL_X, top, crate::grid::scroll_w() as u32, (BOTTOM - top) as u32), rows.len(), vis, app.scroll);
     sb.draw(c, tm, None);
 }
 
@@ -920,9 +920,7 @@ fn draw_error(c: &mut Canvas, ctx: &Ctx, err: &str) {
 impl LauncherApp for Radio {
     fn title(&self) -> String { crate::launcher::i18n::tr_s("Radio") }
 
-    fn sizing(&self) -> crate::launcher::app::Sizing {
-        crate::launcher::app::Sizing::Flexible
-    }
+    // Laid out for the Cardputer's 320 x 170: a window keeps that size (the default, Fixed).
 
     /// Dial, cassette and lists are drawn for 320×170; a big first open wastes the desk.
     fn desk_size(&self) -> Option<(i32, i32)> {

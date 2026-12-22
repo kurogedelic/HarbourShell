@@ -23,6 +23,7 @@ pub mod theme;
 pub mod ui;
 
 pub mod chrome;
+pub mod cursors;
 pub mod launcher;
 pub mod platform;
 pub mod system;

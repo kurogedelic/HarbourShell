@@ -10,6 +10,7 @@
 //! PNG のデコードは `crate::imgload` だけが行い、ここでは `gfx::Image` を持つ。
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::gfx::{Canvas, Color, Image, Rect};
 
@@ -21,6 +22,57 @@ pub struct AssetStore {
     textures: HashMap<String, Image>,
     /// Icon PNGs (`icons/*`) split into [ink, muted, white] white-mask layers; see `split_layers`.
     layers: HashMap<String, [Option<Image>; 3]>,
+    /// Colour pictures, by the key of the icon they are a version of (`icons/color/X.png` is `icons/X`).
+    colour: HashMap<String, ColourIcon>,
+}
+
+/// Whether icons that have a colour picture show it (Settings > Theme > Color icons).
+static COLOUR_ICONS: AtomicBool = AtomicBool::new(true);
+
+pub fn set_colour_icons(on: bool) {
+    COLOUR_ICONS.store(on, Ordering::Relaxed);
+}
+
+pub fn colour_icons() -> bool {
+    COLOUR_ICONS.load(Ordering::Relaxed)
+}
+
+/// A colour icon: its picture as drawn, and its drop shadow (the half-transparent pixels), which
+/// darkens whatever the icon lies on.
+pub struct ColourIcon {
+    picture: Image,
+    shadow: Option<Image>,
+}
+
+impl ColourIcon {
+    /// Alpha 192 and up is the picture, 64..192 the shadow, less is nothing.
+    pub fn from_rgba(rgba: &[u8], w: usize, h: usize) -> Result<Self, String> {
+        let part = |keep: fn(u8) -> bool| -> Vec<u8> {
+            rgba.chunks_exact(4).flat_map(|p| if keep(p[3]) { [p[0], p[1], p[2], 255] } else { [0; 4] }).collect()
+        };
+        let image = |px: Vec<u8>| Image::from_rgba(w as u32, h as u32, px).ok_or_else(|| "icon size mismatch".to_string());
+        let shadow = part(|a| (64..192).contains(&a));
+        let shadow = if shadow.chunks_exact(4).any(|p| p[3] != 0) { Some(image(shadow)?) } else { None };
+        Ok(ColourIcon { picture: image(part(|a| a >= 192))?, shadow })
+    }
+
+    pub fn load(path: &std::path::Path) -> Result<Self, String> {
+        let (rgba, w, h) = crate::imgload::load_rgba(path)?;
+        Self::from_rgba(&rgba, w, h)
+    }
+
+    pub fn draw(&self, canvas: &mut Canvas, dst: Rect) -> Result<(), String> {
+        if let Some(s) = &self.shadow {
+            canvas.shade(s, dst);
+        }
+        canvas.blit(&self.picture, None, dst, Color::RGB(255, 255, 255))
+    }
+}
+
+/// The key of the icon a colour file belongs to: `icons/color/Folder` -> `icons/Folder`.
+fn colour_key(rel: &str) -> Option<String> {
+    let (dir, name) = rel.rsplit_once('/')?;
+    Some(format!("{}/{name}", dir.strip_suffix("/color")?))
 }
 
 /// Colours an icon is drawn in: black -> `ink`, grey -> `muted`, white -> `white`.
@@ -66,11 +118,12 @@ impl AssetStore {
     pub fn load_dir(dir: &str) -> Result<Self, String> {
         let mut textures: HashMap<String, Image> = HashMap::new();
         let mut layers: HashMap<String, [Option<Image>; 3]> = HashMap::new();
+        let mut colour: HashMap<String, ColourIcon> = HashMap::new();
 
         let root = std::path::Path::new(dir);
         if !root.exists() {
             eprintln!("[assets] directory not found: {}", dir);
-            return Ok(AssetStore { textures, layers: HashMap::new() });
+            return Ok(AssetStore { textures, layers, colour });
         }
 
         let entries = collect_pngs(root);
@@ -81,6 +134,15 @@ impl AssetStore {
                 .with_extension("")
                 .to_string_lossy()
                 .replace('\\', "/");
+            if let Some(key) = colour_key(&rel) {
+                match ColourIcon::load(&path) {
+                    Ok(i) => {
+                        colour.insert(key, i);
+                    }
+                    Err(e) => eprintln!("[assets] colour icon {}: {}", path.display(), e),
+                }
+                continue;
+            }
             if rel.starts_with("icons/") {
                 match load_layers(&path) {
                     Ok(l) => {
@@ -100,7 +162,7 @@ impl AssetStore {
         }
 
         println!("[assets] loaded {} textures from {}", textures.len(), dir);
-        Ok(AssetStore { textures, layers })
+        Ok(AssetStore { textures, layers, colour })
     }
 
     /// `assets/images` を既定のルートとしてロードする convenience。
@@ -115,6 +177,27 @@ impl AssetStore {
         self.layers.insert(key.to_string(), layers);
         self.textures.insert(key.to_string(), tex);
         Ok(())
+    }
+
+    /// Load the colour picture of the icon `key`.
+    pub fn load_colour_file(&mut self, key: &str, path: &std::path::Path) -> Result<(), String> {
+        self.colour.insert(key.to_string(), ColourIcon::load(path)?);
+        Ok(())
+    }
+
+    /// Whether `blit_icon` would draw `key` in its own colours.
+    pub fn shows_colour(&self, key: &str) -> bool {
+        colour_icons() && self.colour.contains_key(key)
+    }
+
+    /// Whether there is a picture to draw for `key` as things are set now.
+    pub fn has_icon(&self, key: &str) -> bool {
+        self.shows_colour(key) || self.layers.contains_key(key) || self.textures.contains_key(key)
+    }
+
+    /// The first of `keys` that has a picture (the last one when none has).
+    pub fn first_icon<'a>(&self, keys: &[&'a str]) -> &'a str {
+        keys.iter().copied().find(|k| self.has_icon(k)).unwrap_or_else(|| keys.last().copied().unwrap_or(""))
     }
 
     /// Load every PNG under `dir` as `<prefix>/<relative path without .png>`, each also in layers
@@ -188,9 +271,14 @@ impl AssetStore {
         canvas.blit(tex, src, dst, tone)
     }
 
-    /// Draw an icon in the three-tone palette. Icons without layers (generated `tile/<id>`
+    /// Draw an icon: its colour picture when it has one and colour is on, else in the three-tone palette. Icons without layers (generated `tile/<id>`
     /// masks) are drawn in `palette.ink` alone.
     pub fn blit_icon(&mut self, canvas: &mut Canvas, key: &str, dst: Rect, palette: IconPalette) -> Result<(), String> {
+        if colour_icons() {
+            if let Some(i) = self.colour.get(key) {
+                return i.draw(canvas, dst);
+            }
+        }
         let Some(l) = self.layers.get(key) else {
             return self.blit_tinted(canvas, key, Some(dst), palette.ink);
         };
@@ -317,6 +405,25 @@ mod tests {
         for k in 0..3 {
             assert!(!on(&l[k], 3) && !on(&l[k], 4), "alpha < 128 is nothing");
         }
+    }
+
+    #[test]
+    fn a_colour_file_belongs_to_the_icon_beside_its_folder() {
+        assert_eq!(colour_key("icons/color/Folder").as_deref(), Some("icons/Folder"));
+        assert_eq!(colour_key("icons/doc/color/Text").as_deref(), Some("icons/doc/Text"));
+        assert_eq!(colour_key("icons/Folder"), None);
+        assert_eq!(colour_key("color/x"), None);
+    }
+
+    #[test]
+    fn a_colour_icon_keeps_its_colours_and_its_shadow_halves_the_ground() {
+        let i = ColourIcon::from_rgba(&img(&[[0xF8, 0, 0, 255], [0, 0, 0, 128], [0, 0, 0, 0], [9, 9, 9, 6]]), 4, 1).unwrap();
+        let mut c = Canvas::new(crate::gfx::Surface::new(4, 1));
+        c.set_draw_color(Color::RGB(255, 255, 255));
+        c.clear();
+        i.draw(&mut c, Rect::new(0, 0, 4, 1)).unwrap();
+        assert_eq!(c.surface().pixels(), [0xF800, 0x7BEF, 0xFFFF, 0xFFFF]);
+        assert!(ColourIcon::from_rgba(&img(&[[1, 2, 3, 255]]), 1, 1).unwrap().shadow.is_none());
     }
 
     #[test]

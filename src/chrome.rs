@@ -49,6 +49,9 @@ pub struct StatusView {
     /// Only the anchor and the context name: a window's title strip on a desk (the desk's own strip
     /// shows the status).
     pub bare: bool,
+    /// A desk's strip, Mac style: the headings of the app's menus (File, Edit...) after its name.
+    /// Empty = just the name (which opens the one menu).
+    pub menus: Vec<String>,
 }
 
 /// Windows fill the screen below the menu bar, inset 2 px on the left, right and
@@ -267,21 +270,13 @@ pub fn status_icon(c: &mut Canvas, assets: &mut AssetStore, icon: Icon, frame: i
     let _ = assets.blit_tinted_src(c, "statusbar/atlas_fg", src, dst, fg);
 }
 
-/// The anchor mark. Its ring and the top of the stem sit one pixel higher than the 12 px picture
-/// says (the strip has 2 px above it and 1 below): the picture is drawn in two parts with the
-/// stem stretched by one pixel between them.
+/// The anchor mark, drawn exactly as the 12 px picture is.
 fn draw_anchor(c: &mut Canvas, assets: &mut AssetStore, x: i32, y: i32, fg: crate::gfx::Color, tint: crate::gfx::Color) {
-    const SPLIT: i32 = 5; // picture rows 0..5 are the ring and stem, the cross bar is row 5
     let s = statusbar::SIZE;
-    let top = Icon::Anchor as i32 * s;
-    for (sy, rows, dy) in [(top, SPLIT, y - 1), (top + SPLIT, s - SPLIT, y + SPLIT)] {
-        let src = Rect::new(0, sy, s as u32, rows as u32);
-        let dst = Rect::new(x, dy, s as u32, rows as u32);
-        let _ = assets.blit_tinted_src(c, "statusbar/atlas_tint", src, dst, tint);
-        let _ = assets.blit_tinted_src(c, "statusbar/atlas_fg", src, dst, fg);
-    }
-    // The stem pixels in the stretched row (columns 5 and 6 of the picture).
-    ui::fill_rect(c, Rect::new(x + 5, y + SPLIT - 1, 2, 1), fg);
+    let src = Rect::new(0, Icon::Anchor as i32 * s, s as u32, s as u32);
+    let dst = Rect::new(x, y, s as u32, s as u32);
+    let _ = assets.blit_tinted_src(c, "statusbar/atlas_tint", src, dst, tint);
+    let _ = assets.blit_tinted_src(c, "statusbar/atlas_fg", src, dst, fg);
 }
 
 /// Wi-Fi: frame 0 = radio off, then no signal / 1 / 2 / 3 bars from the signal strength (0..=100).
@@ -311,6 +306,16 @@ pub fn draw_battery(c: &mut Canvas, assets: &mut AssetStore, x: i32, y: i32, per
     status_icon(c, assets, Icon::Battery, frame, x, y, ink, dim);
 }
 
+/// The 12 px icons of the menu strip take rows 1..=12: the strip's face is rows 1..=13, between
+/// the highlight and the edge lines below, and Japanese letters take the same rows.
+const BAR_ICON_Y: i32 = 1;
+
+/// Text in the menu strip, in the middle of it: Latin capitals on rows 3..=11, and Japanese a pixel
+/// higher than the font would put it, as `draw_display_text` does for the app name next to it.
+fn draw_bar_text(c: &mut Canvas, fs: &FontSystem, x: i32, text: &str, ink: crate::gfx::Color) {
+    fs.draw_text(c, x, if text.is_ascii() { 1 } else { 0 }, text, ink);
+}
+
 /// 16 px menu strip: anchor, the current context title, and on the
 /// right Wi-Fi, battery and clock (real values, never invented).
 pub fn draw_menu_bar(c: &mut Canvas, assets: &mut AssetStore, fs: &FontSystem, tm: &ThemeManager, context: &str, st: &StatusView) {
@@ -337,8 +342,13 @@ pub fn draw_menu_bar(c: &mut Canvas, assets: &mut AssetStore, fs: &FontSystem, t
     };
     c.set_draw_color(paper);
     let _ = c.fill_rect(Rect::new(0, 0, screen_w(), BAR_H as u32));
+    if let Some(rl) = tm.relief().filter(|_| st.bar_style == 0) {
+        ui::line(c, 0, 0, screen_w() as i32 - 1, 0, rl.light);
+        ui::line(c, 0, BAR_H - 2, screen_w() as i32 - 1, BAR_H - 2, rl.dark);
+    }
     ui::line(c, 0, BAR_H - 1, screen_w() as i32 - 1, BAR_H - 1, ink);
-    draw_anchor(c, assets, 7, 2, ink, dim);
+    // The anchor is 11 px tall, at the top of its cell: a pixel lower puts it in the middle.
+    draw_anchor(c, assets, 7, BAR_ICON_Y + 1, ink, dim);
     let x = 22;
 
     if st.bare {
@@ -357,30 +367,30 @@ pub fn draw_menu_bar(c: &mut Canvas, assets: &mut AssetStore, fs: &FontSystem, t
     right -= 9;
     if st.battery.is_some() || st.charging {
         right -= 12;
-        draw_battery(c, assets, right, 2, st.battery, st.charging, ink, dim);
+        draw_battery(c, assets, right, BAR_ICON_Y, st.battery, st.charging, ink, dim);
         right -= 4;
         if let Some(p) = st.battery {
             let t = format!("{p}%");
             let w = fs.measure_text(&t);
             right -= w;
-            fs.draw_text(c, right, 1, &t, ink);
+            draw_bar_text(c, fs, right, &t, ink);
             right -= 9;
         }
     }
     right -= 12;
     if st.ethernet {
-        status_icon(c, assets, Icon::Ethernet, 0, right, 2, ink, dim);
+        status_icon(c, assets, Icon::Ethernet, 0, right, BAR_ICON_Y, ink, dim);
     } else {
-        draw_wifi(c, assets, right, 2, st.wifi, st.wifi_radio, ink, dim);
+        draw_wifi(c, assets, right, BAR_ICON_Y, st.wifi, st.wifi_radio, ink, dim);
     }
     right -= 4;
     right -= 12;
-    status_icon(c, assets, if st.online { Icon::Globe } else { Icon::GlobeDisabled }, 0, right, 2, ink, dim);
+    status_icon(c, assets, if st.online { Icon::Globe } else { Icon::GlobeDisabled }, 0, right, BAR_ICON_Y, ink, dim);
     if let Some((p, muted)) = st.volume {
         use statusbar::speaker_frame as f;
         let frame = if muted { f::MUTE } else if p == 0 { f::F0 } else if p <= 50 { f::F1 } else { f::F2 };
         right -= 15;
-        status_icon(c, assets, Icon::Speaker, frame, right, 2, ink, dim);
+        status_icon(c, assets, Icon::Speaker, frame, right, BAR_ICON_Y, ink, dim);
     }
     right -= 8;
     if !st.ime.is_empty() {
@@ -388,15 +398,45 @@ pub fn draw_menu_bar(c: &mut Canvas, assets: &mut AssetStore, fs: &FontSystem, t
         let w = fs.measure_text(&st.ime).max(6) + 6;
         right -= w;
         ui::fill_rect(c, Rect::new(right, 1, w as u32, (BAR_H - 3) as u32), ink);
-        fs.draw_text(c, right + 3, 1, &st.ime, paper);
+        draw_bar_text(c, fs, right + 3, &st.ime, paper);
         right -= 6;
     }
 
     if !context.is_empty() {
         let max = (right - x).max(8);
+        let max = if st.menus.is_empty() { max } else { max.min(MENU_TITLE_W) };
         let text = fit_display_text(fs, context, max);
         fs.draw_display_text(c, x, 1, &text, ink);
     }
+    for (label, (x0, _)) in st.menus.iter().zip(menu_heading_spans(fs, context, &st.menus)) {
+        if x0 + 8 < right {
+            draw_bar_text(c, fs, x0 + 6, &crate::launcher::i18n::tr_s(label), ink);
+        }
+    }
+}
+
+/// The app name's widest share of a strip that also holds menu headings.
+const MENU_TITLE_W: i32 = 120;
+
+/// The app name's place in the strip when it opens a menu of its own (x from, to exclusive).
+pub fn menu_title_span(fs: &FontSystem, context: &str) -> (i32, i32) {
+    let w = fs.measure_display_text(&fit_display_text(fs, context, MENU_TITLE_W));
+    (18, 22 + w + 6)
+}
+
+/// Where the headings of `menus` sit after the app name (x from, to exclusive), as
+/// [`draw_menu_bar`] draws them: the text with 6 px either side.
+pub fn menu_heading_spans(fs: &FontSystem, context: &str, menus: &[String]) -> Vec<(i32, i32)> {
+    let mut x = menu_title_span(fs, context).1;
+    menus
+        .iter()
+        .map(|m| {
+            let w = fs.measure_text(&crate::launcher::i18n::tr_s(m)) + 12;
+            let span = (x, x + w);
+            x += w;
+            span
+        })
+        .collect()
 }
 
 /// The things at the right of the menu strip that open a menu when clicked.
@@ -464,6 +504,10 @@ pub fn draw_slider(c: &mut Canvas, r: Rect, value: u32, fg: crate::gfx::Color, b
 
 /// Mouse pointer: an arrow with an ink fill and a paper outline (visible on any theme).
 pub fn draw_cursor(c: &mut Canvas, tm: &ThemeManager, x: i32, y: i32) {
+    // The atlas's arrow (assets/atlas/cursors-table-16-16.png) wins; the pixel art is the fallback.
+    if crate::cursors::draw(c, crate::cursors::Kind::Arrow, x, y) {
+        return;
+    }
     for (row, line) in CURSOR_ART.iter().enumerate() {
         for (col, ch) in line.bytes().enumerate() {
             let color = match ch {

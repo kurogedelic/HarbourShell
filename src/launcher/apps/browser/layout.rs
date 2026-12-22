@@ -5,6 +5,7 @@
 //! italics are dotted-underlined, links are underlined. Tables become columns when they fit,
 //! else stack. Everything here is pure (no SDL), so it runs in a worker thread and is unit tested.
 
+use crate::launcher::apps::palette32;
 use std::collections::HashMap;
 
 use super::html::{Dom, Kind, NodeId};
@@ -48,6 +49,30 @@ pub struct Style {
     pub italic: bool,
     pub underline: bool,
     pub mono: bool,
+    /// The page's own colour for this text (`palette32`); only used on a Multicolor theme.
+    pub color: Option<u8>,
+    /// Marker pen: a colour behind these words only (`<mark>`, a coloured span).
+    pub mark: Option<u8>,
+}
+
+/// A coloured area behind the items (a table cell, a block with a background, a `<pre>`).
+/// In document order, so an outer one comes before those inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Band {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    /// None = the theme's sunken tone (`<pre>`), which is there in every theme.
+    pub color: Option<u8>,
+}
+
+/// Colours of the whole page, from `<body>`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Colours {
+    pub bg: Option<u8>,
+    pub text: Option<u8>,
+    pub link: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,8 +89,6 @@ pub enum ItemKind {
     Rule,
     /// Blockquote bar.
     Bar,
-    /// Background band (pre blocks).
-    Bg,
     Img(u32),
     Field(u32),
 }
@@ -133,6 +156,8 @@ pub struct Page {
     pub url: String,
     pub title: String,
     pub items: Vec<Item>,
+    pub bands: Vec<Band>,
+    pub colours: Colours,
     pub height: i32,
     /// Resolved link targets.
     pub links: Vec<String>,
@@ -198,6 +223,10 @@ impl Page {
                 k => k,
             };
             self.items.push(it);
+        }
+        self.bands.extend(o.bands.into_iter().map(|b| Band { y: b.y + dy, ..b }));
+        if self.colours == Colours::default() {
+            self.colours = o.colours;
         }
         self.links.extend(o.links);
         for mut f in o.fields {
@@ -452,7 +481,7 @@ impl<'a> L<'a> {
         let segs = std::mem::take(&mut self.line);
         if let Some(mk) = self.marker.take() {
             let w = self.m.width(&mk);
-            self.mk_item(Item { x: self.left - INDENT + (INDENT - w - 2).max(0), y: self.y + (lh - LINE_H) / 2, w, h: LINE_H, kind: ItemKind::Text { text: mk, style: Style::default() }, link: None });
+            self.mk_item(Item { x: self.left - INDENT + (INDENT - w - 2).max(0), y: self.y + (lh - LINE_H) / 2, w, h: LINE_H, kind: ItemKind::Text { text: mk, style: Style { color: self.style.color, ..Style::default() } }, link: None });
         }
         for s in segs {
             let y = self.y + (lh - s.h) / 2;
@@ -656,6 +685,41 @@ impl<'a> L<'a> {
         }
     }
 
+    /// Take over the element's own text colour; returns its background. Reader view has no colours.
+    fn tint(&mut self, id: NodeId, tag: &str) -> Option<u8> {
+        if self.reader {
+            return None;
+        }
+        let attr = |n: &str| self.dom.attr(id, n).and_then(palette32::parse);
+        let (fg, bg) = self.dom.attr(id, "style").map(palette32::parse_style).unwrap_or_default();
+        let fg = fg.or_else(|| match tag {
+            "font" => attr("color"),
+            "body" => attr("text"),
+            _ => None,
+        });
+        let bg = bg.or_else(|| attr("bgcolor")).or((tag == "mark").then_some(palette32::MARK));
+        if tag == "body" {
+            self.p.colours.link = attr("link");
+        }
+        if tag == "a" && self.dom.attr(id, "href").is_some() {
+            // The words around a link do not colour it.
+            self.style.color = None;
+        }
+        self.style.color = fg.or(self.style.color);
+        bg
+    }
+
+    /// Start a band at the current y; `end_band` gives it its height.
+    fn band(&mut self, x: i32, w: i32, color: Option<u8>) -> usize {
+        self.p.bands.push(Band { x, y: self.y, w, h: 0, color });
+        self.p.bands.len() - 1
+    }
+
+    fn end_band(&mut self, i: usize, bottom: i32) {
+        let b = &mut self.p.bands[i];
+        b.h = (bottom - b.y).max(0);
+    }
+
     fn walk(&mut self, id: NodeId) {
         let tag = match &self.dom.nodes[id].kind {
             Kind::Text(t) => {
@@ -674,6 +738,23 @@ impl<'a> L<'a> {
         self.anchor(id);
         let saved_style = self.style;
         let saved_link = self.link;
+        // Colours. Tables colour themselves (their width is only known there).
+        let bg = self.tint(id, &tag);
+        let mut band = None;
+        match (tag.as_str(), bg) {
+            ("body" | "html", _) => {
+                let c = &mut self.p.colours;
+                c.bg = bg.or(c.bg);
+                c.text = self.style.color.take().or(c.text);
+            }
+            ("table", _) | (_, None) => {}
+            (t, Some(_)) if is_block(t) => {
+                self.block_edge(0);
+                self.apply_gap();
+                band = Some(self.band(self.left - 2, self.avail() + 4, bg));
+            }
+            _ => self.style.mark = bg,
+        }
         match tag.as_str() {
             "br" => self.br(),
             "hr" => {
@@ -797,25 +878,14 @@ impl<'a> L<'a> {
             "pre" | "listing" | "xmp" | "plaintext" => {
                 self.block_edge(BLOCK_GAP);
                 self.apply_gap();
-                let y0 = self.y;
-                let first_item = self.p.items.len();
+                let band = self.band(self.left - 2, self.avail() + 4, bg);
                 self.pre = true;
                 self.style.mono = true;
                 // a leading newline right after <pre> is ignored
                 self.walk_children(id);
                 self.pre = false;
                 self.flush_line();
-                let y1 = self.y;
-                // a background band behind the lines (inserted before them so it paints first)
-                let mut bands = Vec::new();
-                let mut yy = y0;
-                while yy < y1 {
-                    bands.push(Item { x: self.left - 2, y: yy, w: self.avail() + 4, h: (y1 - yy).min(MAX_ITEM_H), kind: ItemKind::Bg, link: None });
-                    yy += MAX_ITEM_H;
-                }
-                for (k, b) in bands.into_iter().enumerate() {
-                    self.p.items.insert(first_item + k, b);
-                }
+                self.end_band(band, self.y);
                 self.block_edge(BLOCK_GAP);
             }
             "table" => self.table(id),
@@ -897,6 +967,10 @@ impl<'a> L<'a> {
             }
             "title" | "base" | "link" => {}
             _ => self.walk_children(id),
+        }
+        if let Some(b) = band {
+            self.flush_line();
+            self.end_band(b, self.y);
         }
         self.style = saved_style;
         self.link = saved_link;
@@ -1061,6 +1135,7 @@ impl<'a> L<'a> {
             self.block_edge(BLOCK_GAP);
             return;
         }
+        let table_bg = self.tint(t, "table");
         let avail = self.avail();
         let gap = 4;
         let mut nat = vec![0i32; ncols];
@@ -1092,6 +1167,12 @@ impl<'a> L<'a> {
             None
         };
         self.table_depth += 1;
+        self.style.mark = None;
+        let table_w = widths.as_ref().map_or(avail, |w| w.iter().sum::<i32>() + gaps);
+        let table_band = table_bg.map(|_| {
+            self.apply_gap();
+            self.band(self.left - 2, table_w + 4, table_bg)
+        });
         let border = self.dom.attr(t, "border").map(|b| b != "0").unwrap_or(false);
         match widths {
             Some(ws) => {
@@ -1104,6 +1185,12 @@ impl<'a> L<'a> {
                     self.apply_gap();
                     let y0 = self.y;
                     let mut y_end = y0;
+                    let row_style = self.style;
+                    let mut bands = Vec::new();
+                    let tr = self.dom.nodes[r[0]].parent;
+                    if let Some(bg) = self.tint(tr, "tr") {
+                        bands.push(self.band(l0 - 2, table_w + 4, Some(bg)));
+                    }
                     let mut x = l0;
                     for (c, &cell) in r.iter().enumerate() {
                         let span = self.dom.attr(cell, "colspan").and_then(|s| s.parse::<usize>().ok()).unwrap_or(1).clamp(1, ncols - c);
@@ -1113,6 +1200,9 @@ impl<'a> L<'a> {
                         self.y = y0;
                         self.gap = 0;
                         let st = self.style;
+                        if let Some(bg) = self.tint(cell, "td") {
+                            bands.push(self.band(x - 2, w + 4, Some(bg)));
+                        }
                         if self.dom.tag(cell) == Some("th") {
                             self.style.bold = true;
                         }
@@ -1128,6 +1218,10 @@ impl<'a> L<'a> {
                     self.left = l0;
                     self.right = r0;
                     self.y = y_end;
+                    self.style = row_style;
+                    for b in bands {
+                        self.end_band(b, y_end);
+                    }
                     self.gap = if border { 0 } else { 1 };
                     if border {
                         self.apply_gap();
@@ -1146,19 +1240,35 @@ impl<'a> L<'a> {
                     if self.row_blank(r) {
                         continue;
                     }
+                    let row_style = self.style;
+                    let row_bg = self.tint(self.dom.nodes[r[0]].parent, "tr");
                     for (c, &cell) in r.iter().enumerate() {
                         self.block_edge(if c == 0 { BLOCK_GAP } else { 1 });
                         let st = self.style;
+                        let bg = self.tint(cell, "td").or(row_bg);
+                        let band = bg.map(|_| {
+                            self.apply_gap();
+                            self.band(self.left - 2, avail + 4, bg)
+                        });
                         if self.dom.tag(cell) == Some("th") {
                             self.style.bold = true;
                         }
                         self.walk_children(cell);
+                        if let Some(b) = band {
+                            self.flush_line();
+                            self.end_band(b, self.y);
+                        }
                         self.style = st;
                     }
+                    self.style = row_style;
                 }
             }
         }
         self.table_depth -= 1;
+        self.flush_line();
+        if let Some(b) = table_band {
+            self.end_band(b, self.y);
+        }
         self.block_edge(BLOCK_GAP);
     }
 }
@@ -1384,7 +1494,7 @@ fn layout_inner(dom: &Dom, base_url: &str, m: Metrics, width: i32, root: Option<
     l.p.reader = root.is_some();
     l.p.height = l.y;
     l.p.truncated = l.full || dom.truncated;
-    // Items were emitted line by line, but table cells and bands interleave: sort by y (stable).
+    // Items were emitted line by line, but table cells interleave: sort by y (stable).
     l.p.items.sort_by_key(|i| i.y);
     l.p
 }
@@ -1463,10 +1573,41 @@ mod tests {
         assert!(ls.contains(&"  l2".to_string()), "{ls:?}");
         assert!(p.items.iter().any(|i| i.kind == ItemKind::Rule));
         assert!(p.items.iter().any(|i| i.kind == ItemKind::Bar));
-        assert!(p.items.iter().any(|i| i.kind == ItemKind::Bg));
+        assert_eq!(p.bands.len(), 1, "the <pre> has a band");
         assert!(p.height > 60);
         // y-sorted, positive heights
         assert!(p.items.windows(2).all(|w| w[0].y <= w[1].y));
+    }
+
+    #[test]
+    fn page_colours_reach_text_blocks_and_table_cells() {
+        let col = |s: &str| palette32::parse(s);
+        let p = page(r##"<body bgcolor="#000080" text=white link=yellow><p>a <font color=red>b</font> <mark>m</mark></p>
+            <div style="background:#fff;color:black">in<p>two</p></div>after
+            <table bgcolor=silver><tr bgcolor=green><td>c1<td bgcolor=red style="color:blue">c2</table></body>"##);
+        assert_eq!(p.colours, Colours { bg: col("navy"), text: col("white"), link: col("yellow") });
+        let style = |t: &str| p.items.iter().find_map(|i| match &i.kind { ItemKind::Text { text, style } if text.trim() == t => Some((*style, i.y, i.h)), _ => None }).unwrap();
+        assert_eq!((style("a").0.color, style("b").0.color, style("m").0.mark), (None, col("red"), Some(palette32::MARK)));
+        assert_eq!((style("in").0.color, style("after").0.color, style("c2").0.color), (col("black"), None, col("blue")));
+        let inside = |t: &str| {
+            let (_, y, h) = style(t);
+            p.bands.iter().filter(|b| b.y <= y && b.y + b.h >= y + h).map(|b| b.color).collect::<Vec<_>>()
+        };
+        assert_eq!(inside("two"), [col("white")]);
+        assert_eq!(inside("after"), []);
+        assert_eq!(inside("c2"), [col("silver"), col("green"), col("red")], "outer first");
+        assert!(p.bands.iter().all(|b| b.h > 0));
+    }
+
+    #[test]
+    fn a_link_keeps_its_colour_and_reader_view_has_none() {
+        let src = "<body bgcolor=black><article><p><font color=red>x <a href=a>l</a> <a href=b><font color=green>g</font></a></font></p></article></body>";
+        let p = page(src);
+        let of = |t: &str| p.items.iter().find_map(|i| match &i.kind { ItemKind::Text { text, style } if text.trim() == t => Some(style.color), _ => None }).unwrap();
+        assert_eq!((of("l"), of("g")), (None, palette32::parse("green")));
+        let r = layout_reader(&html::parse(&src.replace("x ", &"long words ".repeat(60))), "https://example.org/", M, 304).unwrap();
+        assert_eq!(r.colours, Colours::default());
+        assert!(r.items.iter().all(|i| !matches!(&i.kind, ItemKind::Text { style, .. } if style.color.is_some())));
     }
 
     #[test]

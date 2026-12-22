@@ -1518,7 +1518,7 @@ impl Music {
     }
 
     fn scrollbar(&self) -> ScrollBar {
-        ScrollBar::new(Rect::new(grid::scroll_x(), LIST_Y, grid::SCROLL_W as u32, list_h() as u32), self.tracks.len(), visible(), self.scroll)
+        ScrollBar::new(Rect::new(grid::scroll_x(), LIST_Y, grid::scroll_w() as u32, list_h() as u32), self.tracks.len(), visible(), self.scroll)
     }
 }
 
@@ -1791,7 +1791,7 @@ fn eq_col_rect(band: usize) -> Rect {
 }
 
 fn eq_curve_rect() -> Rect {
-    let right = grid::scroll_x() + grid::SCROLL_W;
+    let right = grid::scroll_x() + grid::scroll_w();
     let extra = (grid::sh() - grid::SCREEN_H).max(0);
     Rect::new(EQ_CURVE_X, LIST_Y, (right - EQ_CURVE_X) as u32, (EQ_LABEL_Y - LIST_Y + extra) as u32)
 }
@@ -1806,13 +1806,15 @@ impl Music {
             return Rect::new(grid::MARGIN * 2, top, side as u32, side as u32);
         }
         let w = side + (grid::sw() - grid::SCREEN_W).max(0);
-        let h = (grid::frame_bottom() - top).max(side);
+        // On the device the panel is the cover's square; a bigger window lets it grow down.
+        let big = grid::sh() > grid::SCREEN_H;
+        let h = if big { (grid::frame_bottom() - top).max(side) } else { side };
         Rect::new(grid::MARGIN * 2, top, w as u32, h as u32)
     }
 
     /// The "EQ" button on Now Playing: in the text column, under the album line.
     fn eq_badge(&self) -> Rect {
-        let x = self.now_panel().right() + grid::MARGIN * 3;
+        let x = self.now_panel().right() + grid::GUTTER * 3;
         Rect::new(x, grid::BAR_H + grid::MARGIN * 2 + 74, 84, 16)
     }
 
@@ -2172,8 +2174,8 @@ impl Music {
         }
 
         // Text column on the right.
-        let x = art.right() + grid::MARGIN * 3;
-        let w = grid::scroll_x() + grid::SCROLL_W - grid::MARGIN - x;
+        let x = art.right() + grid::GUTTER * 3;
+        let w = grid::scroll_x() + grid::scroll_w() - grid::MARGIN - x;
         let state = if p.time.paused() { crate::launcher::i18n::tr("Paused") } else { crate::launcher::i18n::tr("Playing") };
         fs.draw_text(c, x, art.y(), &format!("{} / {}", p.index + 1, self.tracks.len()), faint);
         fs.draw_text(c, x + w - fs.measure_text(state), art.y(), state, ink);
@@ -2498,7 +2500,7 @@ mod tests {
         assert_eq!(small, cover, "on the device it is the cover's square");
         assert_eq!(badge.x(), cover.right() + 12);
         let (big, badge) = at(&m, (520, 300));
-        assert_eq!((big.width(), big.height()), (344, 274));
+        assert_eq!((big.width(), big.height()), (344, 282));
         assert_eq!(badge.x(), big.right() + 12);
     }
 

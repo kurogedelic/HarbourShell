@@ -48,7 +48,7 @@ pub const JA: &[(&str, &str)] = &[
     ("Settings: Display", "設定: 表示"),
     ("Settings: Audio", "設定: サウンド"),
     ("Settings: Sound", "設定: サウンド"),
-    ("Settings: Theme", "設定: テーマ"),
+    ("Settings: Appearance", "設定: アピアランス"),
     ("Settings: Lock Screen", "設定: ロック画面"),
     ("Settings: Network", "設定: ネットワーク"),
     ("Settings: Bluetooth", "設定: Bluetooth"),
@@ -66,6 +66,7 @@ pub const JA: &[(&str, &str)] = &[
     ("Official Launcher", "公式ランチャー"),
     ("Display", "画面"),
     ("Audio", "サウンド"),
+    ("HyperCard stack", "HyperCardスタック"),
     ("Sound", "サウンド"),
     ("Network", "ネットワーク"),
     ("Devices", "デバイス"),
@@ -83,9 +84,24 @@ pub const JA: &[(&str, &str)] = &[
     ("Black screen", "黒い画面"),
     ("Lock screen off", "ロック画面オフ"),
     ("Theme", "テーマ"),
+    ("Appearance", "アピアランス"),
+    ("Multicolor", "マルチカラー"),
+    ("Classic", "クラシック"),
+    ("Desktop color", "デスクトップ"),
+    ("Select All", "すべて選択"),
+    ("Select more", "選択を広げる"),
+    ("Lavender", "ラベンダー"),
+    ("Sky blue", "空色"),
+    ("Teal", "青緑"),
+    ("Green", "緑"),
+    ("Sand", "砂色"),
+    ("Pink", "ピンク"),
+    ("Slate", "青灰色"),
+    ("Navy", "紺"),
     ("Title font", "タイトル書体"),
     ("Invert", "反転"),
     ("Status bar", "ステータスバー"),
+    ("Color icons", "カラーアイコン"),
     ("Language", "言語"),
     // Lock Screen
     ("Style", "スタイル"),
@@ -308,17 +324,18 @@ mod ja_files;
 mod ja_graph;
 mod ja_infoscope;
 mod ja_media;
+mod ja_stack;
 mod ja_talk;
 mod ja_tools;
 
 /// Every table: the core one above plus one per group of apps (`i18n/ja_*.rs`, each exporting
 /// `JA` and `JA_PAT`).
 fn all_ja() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
-    JA.iter().chain(ja_files::JA).chain(ja_infoscope::JA).chain(ja_media::JA).chain(ja_tools::JA).chain(ja_camera::JA).chain(ja_talk::JA).chain(ja_graph::JA)
+    JA.iter().chain(ja_files::JA).chain(ja_infoscope::JA).chain(ja_media::JA).chain(ja_tools::JA).chain(ja_camera::JA).chain(ja_talk::JA).chain(ja_graph::JA).chain(ja_stack::JA)
 }
 
 fn all_pat() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
-    JA_PAT.iter().chain(ja_files::JA_PAT).chain(ja_infoscope::JA_PAT).chain(ja_media::JA_PAT).chain(ja_tools::JA_PAT).chain(ja_camera::JA_PAT).chain(ja_talk::JA_PAT).chain(ja_graph::JA_PAT)
+    JA_PAT.iter().chain(ja_files::JA_PAT).chain(ja_infoscope::JA_PAT).chain(ja_media::JA_PAT).chain(ja_tools::JA_PAT).chain(ja_camera::JA_PAT).chain(ja_talk::JA_PAT).chain(ja_graph::JA_PAT).chain(ja_stack::JA_PAT)
 }
 
 fn pattern(english: &str) -> Option<String> {

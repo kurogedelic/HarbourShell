@@ -1,7 +1,8 @@
 //! File operations shared by Files, Text Editor, Sheet and Images.
 //!
 //! Plain `std::fs`, no UI. Rules (see docs/DESIGN.md "File operations"):
-//! * Nothing here ever overwrites: a name clash gets a free name (`a copy.txt`, `a copy 2.txt`).
+//! * Nothing here overwrites: a name clash gets a free name (`a copy.txt`, `a copy 2.txt`). The one
+//!   exception is [`save_file`], an app saving its own document, which replaces the old one whole.
 //! * Names are one path component: no `/`, no `.` / `..`, no control characters, at most 255 bytes.
 //! * Symbolic links are never followed: copying a link makes a link, deleting a link removes the link.
 //! * `/` and `$HOME` cannot be renamed, moved or deleted; a folder cannot go into itself.
@@ -22,6 +23,10 @@ pub enum OpenKind {
     Image,
     Sheet,
     Music,
+    /// A HyperCard stack (a `.hstack` text stack, or a real one: `STAK` at byte 4).
+    Stack,
+    /// A Graph document (`.graph`).
+    Graph,
 }
 
 impl OpenKind {
@@ -32,6 +37,8 @@ impl OpenKind {
             OpenKind::Image => "Images",
             OpenKind::Sheet => "Sheet",
             OpenKind::Music => "Music",
+            OpenKind::Stack => "Stacks",
+            OpenKind::Graph => "Graph",
         }
     }
 }
@@ -56,9 +63,20 @@ pub fn open_kind(p: &Path) -> Option<OpenKind> {
         Some(OpenKind::Sheet)
     } else if crate::launcher::apps::music::EXTENSIONS.contains(&e) {
         Some(OpenKind::Music)
+    } else if e == "hstack" || (e.is_empty() && is_hypercard_stack(p)) {
+        Some(OpenKind::Stack)
+    } else if e == "graph" {
+        Some(OpenKind::Graph)
     } else {
         None
     }
+}
+
+/// A real HyperCard stack has no extension: its first block says `STAK` at byte 4.
+fn is_hypercard_stack(p: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 8];
+    std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head[4..8] == b"STAK"
 }
 
 /// The reason a toast gives when no app opens a file.
@@ -150,6 +168,100 @@ pub fn new_file(dir: &Path, name: &str) -> Result<PathBuf, String> {
         if e.kind() == io::ErrorKind::AlreadyExists { format!("\"{}\" already exists", valid_name(name).unwrap_or("")) } else { err(e) }
     })?;
     Ok(p)
+}
+
+/// Save a document over `path` (or as a new file) so that a power cut or a full disk never leaves
+/// half of it: the bytes go to a hidden file beside it, reach the disk, and only then take its name.
+/// On an error the old file is as it was.
+///
+/// A link stays a link (the file it points at is replaced), and the owner and permissions stay. Where
+/// that cannot be done (a folder that takes no new files, an owner this user cannot set, a device),
+/// the file is written in place, as a plain write does.
+pub fn save_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    save_with(path, |f| f.write_all(bytes))
+}
+
+fn save_with(path: &Path, write: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
+    let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Opened for writing, not only looked at: a read-only file must refuse, though a rename could replace it.
+    let old = match fs::OpenOptions::new().write(true).open(&real) {
+        Ok(f) => Some(f.metadata()?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let dangling = old.is_none() && fs::symlink_metadata(&real).is_ok();
+    if dangling || old.as_ref().is_some_and(|m| !m.is_file()) {
+        return write_in_place(&real, write);
+    }
+    let dir = real.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let (tmp, mut f) = match temp_beside(dir) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied && old.is_some() => return write_in_place(&real, write),
+        Err(e) => return Err(e),
+    };
+    if old.as_ref().is_some_and(|m| same_access(&f, m).is_err()) {
+        drop(f);
+        let _ = fs::remove_file(&tmp);
+        return write_in_place(&real, write);
+    }
+    let done = write(&mut f).and_then(|_| to_disk(&f));
+    drop(f);
+    if let Err(e) = done.and_then(|_| fs::rename(&tmp, &real)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    // The new name reaches the disk too. The file is whole either way, so a failure here is no error.
+    if let Ok(d) = fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
+fn write_in_place(path: &Path, write: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
+    let mut f = fs::File::create(path)?;
+    write(&mut f)?;
+    to_disk(&f)
+}
+
+/// `sync_all`, on file systems and devices that have it.
+fn to_disk(f: &fs::File) -> io::Result<()> {
+    match f.sync_all() {
+        Err(e) if matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported) => Ok(()),
+        r => r,
+    }
+}
+
+/// A new hidden file in `dir` (one left by a power cut is not reused).
+fn temp_beside(dir: &Path) -> io::Result<(PathBuf, fs::File)> {
+    let mut n = 0;
+    loop {
+        let p = dir.join(format!(".harbour-save-{}-{n}", std::process::id()));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+            Ok(f) => return Ok((p, f)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Give `f` the owner and permissions in `old`.
+#[cfg(unix)]
+fn same_access(f: &fs::File, old: &fs::Metadata) -> io::Result<()> {
+    use std::os::unix::fs::{fchown, MetadataExt};
+    let new = f.metadata()?;
+    if (new.uid(), new.gid()) != (old.uid(), old.gid()) {
+        fchown(f, Some(old.uid()), Some(old.gid()))?;
+    }
+    if new.mode() != old.mode() {
+        f.set_permissions(old.permissions())?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn same_access(_: &fs::File, _: &fs::Metadata) -> io::Result<()> {
+    Ok(())
 }
 
 /// Rename inside the same folder. Refuses a name that is taken (no overwrite).
@@ -406,6 +518,9 @@ pub enum UserDir {
     Documents,
     Pictures,
     Music,
+    Downloads,
+    /// The desk's folder: what Home shows beside the apps on a bigger screen.
+    Desktop,
 }
 
 impl UserDir {
@@ -414,6 +529,8 @@ impl UserDir {
             UserDir::Documents => "XDG_DOCUMENTS_DIR",
             UserDir::Pictures => "XDG_PICTURES_DIR",
             UserDir::Music => "XDG_MUSIC_DIR",
+            UserDir::Downloads => "XDG_DOWNLOAD_DIR",
+            UserDir::Desktop => "XDG_DESKTOP_DIR",
         }
     }
 
@@ -422,6 +539,8 @@ impl UserDir {
             UserDir::Documents => "Documents",
             UserDir::Pictures => "Pictures",
             UserDir::Music => "Music",
+            UserDir::Downloads => "Downloads",
+            UserDir::Desktop => "Desktop",
         }
     }
 }
@@ -507,6 +626,8 @@ pub fn item_info(p: &Path) -> Result<ItemInfo, String> {
             Some(OpenKind::Image) => "Picture",
             Some(OpenKind::Sheet) => "Spreadsheet",
             Some(OpenKind::Music) => "Audio",
+            Some(OpenKind::Stack) => "HyperCard stack",
+            Some(OpenKind::Graph) => "Graph file",
             None => "File",
         }
     };
@@ -596,6 +717,81 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         fs::canonicalize(&d).unwrap()
+    }
+
+    #[test]
+    fn a_save_that_fails_half_way_leaves_the_old_file_and_nothing_else() {
+        use std::io::Write;
+        let d = tmp("save-fail");
+        let p = d.join("a.txt");
+        fs::write(&p, "old text").unwrap();
+        let half = |f: &mut fs::File| {
+            f.write_all(b"ne")?;
+            Err(io::Error::other("disk full"))
+        };
+        assert_eq!(save_with(&p, half).unwrap_err().to_string(), "disk full");
+        assert_eq!(fs::read_to_string(&p).unwrap(), "old text");
+        assert!(save_with(&d.join("new.txt"), half).is_err());
+        let names: Vec<_> = fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(names, ["a.txt"], "no half file, no temporary file");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_save_replaces_the_file_whole_and_makes_a_new_one() {
+        use std::io::Read;
+        let d = tmp("save");
+        let p = d.join("a.txt");
+        // A file left by a power cut in an earlier save is in nobody's way.
+        fs::write(d.join(format!(".harbour-save-{}-0", std::process::id())), "left").unwrap();
+        save_file(&p, b"one").unwrap();
+        let mut before = fs::File::open(&p).unwrap();
+        save_file(&p, "二".as_bytes()).unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "二");
+        let mut s = String::new();
+        before.read_to_string(&mut s).unwrap();
+        assert_eq!(s, "one", "the old bytes were never written over");
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 2);
+        assert!(save_file(&d.join("none/a.txt"), b"x").is_err());
+        assert!(save_file(&d, b"x").is_err(), "a folder is not a document");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_keeps_links_and_permissions() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let d = tmp("save-links");
+        let mode = |p: &Path, m: u32| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+        fs::create_dir(d.join("real")).unwrap();
+        let real = d.join("real/a.txt");
+        fs::write(&real, "one").unwrap();
+        mode(&real, 0o600);
+        let link = d.join("a.txt");
+        symlink("real/a.txt", &link).unwrap();
+        save_file(&link, b"two").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(&real).unwrap(), "two");
+        assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+        // A link to a file that is not there yet makes that file.
+        symlink("real/b.txt", d.join("b.txt")).unwrap();
+        save_file(&d.join("b.txt"), b"B").unwrap();
+        assert_eq!(fs::read_to_string(d.join("real/b.txt")).unwrap(), "B");
+        assert!(fs::symlink_metadata(d.join("b.txt")).unwrap().file_type().is_symlink());
+        // Root may write anywhere, so these two only say something for a normal user.
+        if unsafe { libc::geteuid() } != 0 {
+            mode(&real, 0o400);
+            assert_eq!(save_file(&real, b"no").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            mode(&real, 0o600);
+            assert_eq!(fs::read_to_string(&real).unwrap(), "two", "a read-only file is refused");
+            // A folder that takes no new files: the file itself can still be saved.
+            mode(&d.join("real"), 0o500);
+            let r = save_file(&real, b"three");
+            mode(&d.join("real"), 0o700);
+            r.unwrap();
+            assert_eq!(fs::read_to_string(&real).unwrap(), "three");
+        }
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -785,6 +981,8 @@ mod tests {
     fn user_dirs_honour_the_xdg_file() {
         let h = Path::new("/home/u");
         assert_eq!(user_dir_from(UserDir::Documents, h, None), h.join("Documents"));
+        assert_eq!(user_dir_from(UserDir::Desktop, h, None), h.join("Desktop"));
+        assert_eq!(user_dir_from(UserDir::Desktop, h, Some("XDG_DESKTOP_DIR=\"$HOME/Schreibtisch\"")), h.join("Schreibtisch"));
         let text = "# comment\nXDG_DOCUMENTS_DIR=\"$HOME/書類\"\nXDG_PICTURES_DIR=\"/data/pics/\"\nXDG_MUSIC_DIR=\"$HOME/\"\n";
         assert_eq!(user_dir_from(UserDir::Documents, h, Some(text)), h.join("書類"));
         assert_eq!(user_dir_from(UserDir::Pictures, h, Some(text)), PathBuf::from("/data/pics/"));
@@ -882,6 +1080,8 @@ mod tests {
         assert_eq!(k("a.csv"), Some(OpenKind::Sheet));
         assert_eq!(k("a.mp3"), Some(OpenKind::Music));
         assert_eq!(k("a.wav"), Some(OpenKind::Music));
+        assert_eq!(k("a.graph"), Some(OpenKind::Graph));
+        assert_eq!(k("a.GRAPH"), Some(OpenKind::Graph));
         assert_eq!(k("a.bin"), None);
         assert_eq!(k("README"), None);
         assert!(cannot_open_reason(Path::new("a.bin")).contains(".bin"));

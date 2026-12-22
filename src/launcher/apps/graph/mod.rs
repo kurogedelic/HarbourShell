@@ -18,6 +18,7 @@
 pub mod doc;
 pub use doc::csv_to_graph;
 pub mod expr;
+pub mod gcode;
 pub mod presets;
 pub mod render;
 pub mod tones;
@@ -45,8 +46,8 @@ use render::{Job, Raster};
 
 /// The sliders' column (on every surface size).
 const PANEL_W: i32 = 104;
-/// Top of the canvas and the panel: 2 px under the menu strip.
-const TOP: i32 = grid::BAR_H + 2;
+/// Top of the toolbar row and the panel: right under the menu strip.
+const TOP: i32 = grid::BAR_H;
 /// The panel's title row, then its rule, then the rows.
 const ROWS_Y: i32 = TOP + grid::ROW_H + 1;
 /// Slider rows: the name, the track, the value.
@@ -66,11 +67,20 @@ impl Layout {
         if maximized {
             return Layout { frame: Rect::new(1, grid::BAR_H + 1, (w - 2) as u32, (h - grid::BAR_H - 3) as u32), panel: None };
         }
-        // Down to y 166 on the 320 x 170 screen, like Calendar's grid.
-        let bottom = h - 3;
-        let px = w - grid::MARGIN - PANEL_W;
-        let frame = Rect::new(grid::MARGIN, TOP, (px - grid::GUTTER - grid::MARGIN) as u32, (bottom - TOP) as u32);
-        Layout { frame, panel: Some(Rect::new(px, TOP, PANEL_W as u32, (bottom - TOP) as u32)) }
+        // Like Grapher: the formulas and sliders on the left, the toolbar row over the canvas on the
+        // right. Down to y 166 on the 320 x 170 screen, like Calendar's grid; a window runs to its edge.
+        let bottom = if w > grid::SCREEN_W || h > grid::SCREEN_H { h } else { h - 3 };
+        let top = ROWS_Y - 1;
+        let frame = Rect::new(PANEL_W, top, (w - PANEL_W) as u32, (bottom - top) as u32);
+        Layout { frame, panel: Some(Rect::new(0, TOP, PANEL_W as u32, (bottom - TOP) as u32)) }
+    }
+
+    /// The four toolbar buttons at the right end of the row over the canvas: zoom in, zoom out,
+    /// centre on the origin, the view the picture came with.
+    fn tools(&self) -> Option<[Rect; 4]> {
+        self.panel?;
+        let right = grid::sw();
+        Some(std::array::from_fn(|i| Rect::new(right - (4 - i as i32) * 18, TOP, 16, grid::ROW_H as u32 - 1)))
     }
 
     /// The picture: inside the frame.
@@ -94,10 +104,20 @@ impl Layout {
     }
 }
 
+/// The check box column at the left of a function plot's formula rows.
+const CHECK_W: i32 = 14;
+
+const ICON_ZOOM_IN: [&str; 9] = ["....#....", "....#....", "....#....", "....#....", "#########", "....#....", "....#....", "....#....", "....#...."];
+const ICON_ZOOM_OUT: [&str; 9] = [".........", ".........", ".........", ".........", "#########", ".........", ".........", ".........", "........."];
+const ICON_CENTER: [&str; 9] = ["....#....", "....#....", "..#####..", "..#...#..", "#########", "..#...#..", "..#####..", "....#....", "....#...."];
+const ICON_RESET: [&str; 9] = ["#########", "#...#...#", "#...#...#", "#...#...#", "#########", "#...#...#", "#...#...#", "#...#...#", "#########"];
+
 /// A row of the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
     Formula(usize),
+    /// "+ Add formula" (a function plot's list, while there is room).
+    Add,
     Param(usize),
     Time,
 }
@@ -130,8 +150,15 @@ enum Ask {
     Preset,
     SaveAs,
     Open,
-    /// "Save changes?" before leaving.
+    /// "Save changes?" before leaving or opening another file.
     Unsaved,
+}
+
+/// What waits for "Save changes?" (and for the Save panel, when the graph has no file yet).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Next {
+    Quit,
+    File(PathBuf),
 }
 
 pub struct Graph {
@@ -162,7 +189,7 @@ pub struct Graph {
     coalesce: Option<String>,
     path: Option<PathBuf>,
     dirty: bool,
-    quit_after_save: bool,
+    then: Option<Next>,
     modal: Option<Dialog<Ask>>,
     /// A short note over the maximized canvas ("k = 5").
     flash: Option<(String, Instant)>,
@@ -240,7 +267,7 @@ impl Graph {
             coalesce: None,
             path: None,
             dirty: false,
-            quit_after_save: false,
+            then: None,
             modal: None,
             flash: None,
         };
@@ -252,6 +279,9 @@ impl Graph {
 
     fn rows(&self) -> Vec<Row> {
         let mut v: Vec<Row> = (0..self.doc.formulas.len()).map(Row::Formula).collect();
+        if self.doc.is_list() && self.doc.formulas.len() < doc::MAX_CURVES {
+            v.push(Row::Add);
+        }
         v.extend((0..self.doc.params.len()).map(Row::Param));
         if self.doc.uses_time() {
             v.push(Row::Time);
@@ -286,7 +316,8 @@ impl Graph {
     /// What a row says, for the flash note and the Agent: "k = 5".
     fn row_text(&self, r: Row) -> String {
         match r {
-            Row::Formula(i) => format!("{} = {}", self.doc.mode.slots()[i], self.doc.formulas[i]),
+            Row::Formula(i) => format!("{} = {}{}", self.doc.slot_name(i), self.doc.formulas[i], if self.doc.hidden[i] { " (hidden)" } else { "" }),
+            Row::Add => "+ Add formula".to_string(),
             Row::Param(i) => format!("{} = {}", param_label(&self.doc.params[i].name), fmt_num(self.doc.params[i].value)),
             Row::Time => format!("t = {}", fmt_num(self.t)),
         }
@@ -391,7 +422,7 @@ impl Graph {
                 self.t += dir as f64 * if coarse { 1.0 } else { 0.1 };
                 self.stale = true;
             }
-            Row::Formula(_) => {}
+            Row::Formula(_) | Row::Add => {}
         }
         self.note(self.row_text(self.row()));
     }
@@ -483,6 +514,44 @@ impl Graph {
         Some(j.raster)
     }
 
+    // -------------------------------------------------------------------------- the formula list
+
+    /// A new formula at the end of a function plot's list, open for typing.
+    fn add_formula(&mut self) {
+        if !self.doc.is_list() || self.doc.formulas.len() >= doc::MAX_CURVES {
+            return;
+        }
+        self.change(None, |d| {
+            // A starting point that differs from the others: a shifted copy of the first.
+            let n = d.formulas.len();
+            d.formulas.push(if n == 1 { "x".to_string() } else { format!("x/{n}") });
+            d.hidden.push(false);
+            d.sync_params();
+        });
+        let i = self.doc.formulas.len() - 1;
+        self.set_cursor(i);
+        self.open_editor();
+    }
+
+    /// Delete formula `i` (the last one stays).
+    fn delete_formula(&mut self, i: usize) {
+        if !self.doc.is_list() || self.doc.formulas.len() < 2 || i >= self.doc.formulas.len() {
+            return;
+        }
+        self.change(None, |d| {
+            d.formulas.remove(i);
+            d.hidden.remove(i);
+            d.sync_params();
+        });
+        self.set_cursor(self.cursor.min(self.doc.formulas.len() - 1));
+    }
+
+    fn toggle_hidden(&mut self, i: usize) {
+        if self.doc.is_list() && i < self.doc.hidden.len() {
+            self.change(None, |d| d.hidden[i] = !d.hidden[i]);
+        }
+    }
+
     // -------------------------------------------------------------------------- editor
 
     fn open_editor(&mut self) {
@@ -553,22 +622,43 @@ impl Graph {
 
     fn write(&mut self, path: &Path) -> AppAction {
         let path = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("graph")) { path.to_path_buf() } else { path.with_extension("graph") };
-        let res = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&path, self.doc.to_text(self.t)));
+        let res = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| crate::launcher::fileops::save_file(&path, self.doc.to_text(self.t).as_bytes()));
         match res {
             Ok(()) => {
                 self.path = Some(path.clone());
                 self.dirty = false;
-                if self.quit_after_save {
-                    return AppAction::Quit;
+                if let Some(next) = self.then.take() {
+                    return self.proceed(next);
                 }
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 AppAction::Toast(tr_s(&format!("Saved {name}")))
             }
             Err(e) => {
-                self.quit_after_save = false;
+                self.then = None;
                 AppAction::Toast(e.to_string())
             }
         }
+    }
+
+    /// Go on once the changes are saved or given up.
+    fn proceed(&mut self, next: Next) -> AppAction {
+        match next {
+            Next::Quit => {
+                self.dirty = false;
+                AppAction::Quit
+            }
+            Next::File(p) => match self.load_file(&p) {
+                Ok(()) => AppAction::None,
+                Err(e) => AppAction::Toast(e),
+            },
+        }
+    }
+
+    /// Ask "Save changes?", then do `next`.
+    fn ask_unsaved(&mut self, next: Next) {
+        self.editor = None;
+        self.then = Some(next);
+        self.modal = Some(Dialog::new(DialogKind::Card(UnsavedCard::new(&self.doc.title)), Ask::Unsaved));
     }
 
     fn save(&mut self) -> AppAction {
@@ -604,7 +694,8 @@ impl Graph {
         self.modal = Some(Dialog::new(DialogKind::Pick(p), Ask::Preset));
     }
 
-    fn load_file(&mut self, path: &Path) -> Result<(), String> {
+    /// The graph in a file, and its time. The last value is the file to save to (none for a CSV).
+    fn read_file(path: &Path) -> Result<(Doc, f64, Option<PathBuf>), String> {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         // A CSV (a Hardware sensor log) opens as a plot through its numbers; saving asks for a
         // new `.graph` name, the CSV itself is never overwritten.
@@ -616,8 +707,16 @@ impl Graph {
             text
         };
         let (d, t) = Doc::from_text(&text).map_err(|e| tr_s(&e))?;
+        Ok((d, t, (!is_csv).then(|| path.to_path_buf())))
+    }
+
+    /// Replace the graph with the file's (unsaved changes have been dealt with). On an error the
+    /// graph stays as it was.
+    fn load_file(&mut self, path: &Path) -> Result<(), String> {
+        let (d, t, file) = Self::read_file(path)?;
+        self.editor = None;
         self.replace(d, t);
-        self.path = if is_csv { None } else { Some(path.to_path_buf()) };
+        self.path = file;
         self.dirty = false;
         Ok(())
     }
@@ -638,25 +737,46 @@ impl Graph {
         }
     }
 
+    /// The curves as a G-code file for a pen plotter, in Documents next to the saved sheets.
+    fn export_gcode(&mut self) -> AppAction {
+        let (w, h) = (self.size.0.max(64), self.size.1.max(64));
+        let strokes = match gcode::strokes(&self.doc, self.t, w, h) {
+            None => return AppAction::Toast(tr_s("G-code needs curves (function, polar or parametric)")),
+            Some(Err(e)) => return AppAction::Toast(e),
+            Some(Ok(s)) => s,
+        };
+        if strokes.is_empty() {
+            return AppAction::Toast(tr_s("Nothing to draw in the view"));
+        }
+        let dir = documents();
+        let base = if self.doc.title.trim().is_empty() { "Graph".to_string() } else { self.doc.title.replace(['/', '\\', ':'], "-") };
+        let path = (1..)
+            .map(|n| dir.join(if n == 1 { format!("{base}.gcode") } else { format!("{base} {n}.gcode") }))
+            .find(|p| !p.exists())
+            .unwrap();
+        match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, gcode::to_gcode(&self.doc, &strokes, w, h))) {
+            Ok(()) => AppAction::Toast(tr_s(&format!("Exported {}", path.file_name().unwrap().to_string_lossy()))),
+            Err(e) => AppAction::Toast(e.to_string()),
+        }
+    }
+
     fn answer(&mut self, out: DialogOut) -> AppAction {
         let Some(d) = self.modal.take() else { return AppAction::None };
         match (d.tag, out) {
             (Ask::Preset, DialogOut::Pick(i)) => self.load_preset(i),
             (Ask::SaveAs, DialogOut::Path(p)) => return self.write(&p),
             (Ask::Open, DialogOut::Path(p)) => {
-                if let Err(e) = self.load_file(&p) {
+                if let Err(e) = self.open_path(&p) {
                     return AppAction::Toast(e);
                 }
             }
-            (Ask::Unsaved, DialogOut::Card(CardChoice::Save)) => {
-                self.quit_after_save = true;
-                return self.save();
+            (Ask::Unsaved, DialogOut::Card(CardChoice::Save)) => return self.save(),
+            (Ask::Unsaved, DialogOut::Card(CardChoice::DontSave)) => {
+                if let Some(next) = self.then.take() {
+                    return self.proceed(next);
+                }
             }
-            (Ask::Unsaved, DialogOut::Card(_)) => {
-                self.dirty = false;
-                return AppAction::Quit;
-            }
-            _ => self.quit_after_save = false,
+            _ => self.then = None,
         }
         AppAction::None
     }
@@ -685,6 +805,7 @@ impl Graph {
             "save" => return self.save(),
             "saveas" => return self.save_as(),
             "export" => return self.export(ctx),
+            "gcode" => return self.export_gcode(),
             "home" => {
                 let v = self.home_view;
                 self.change(None, |d| d.view = v);
@@ -721,7 +842,9 @@ impl Graph {
         self.set_cursor(k);
         let row = l.row_rect(k - self.scroll);
         match self.row() {
+            Row::Formula(i) if self.doc.is_list() && x < row.x() + CHECK_W => self.toggle_hidden(i),
             Row::Formula(_) => self.open_editor(),
+            Row::Add => self.add_formula(),
             Row::Param(i) => {
                 let s = l.slider(k - self.scroll);
                 if s.hit(x, y) || x >= row.x() + TRACK_X - 2 {
@@ -781,9 +904,10 @@ impl Graph {
                 crate::dither::fill(c, Rect::new(area.x(), area.bottom() - 2, w, 2), ink, crate::dither::Pattern::Half);
             }
         }
+        self.draw_axes(c, ctx, area);
         // A formula that does not work: say which and why, over the old picture.
         if let Some((slot, msg)) = &self.error {
-            let text = fit(ctx.fs, &format!("{} = ? {}", self.doc.mode.slots()[*slot], msg), area.width() as i32 - 12);
+            let text = fit(ctx.fs, &format!("{} = ? {}", self.doc.slot_name(*slot), msg), area.width() as i32 - 12);
             let r = Rect::new(area.x() + 2, area.y() + 2, (ctx.fs.measure_text(&text) + 8) as u32, grid::ROW_H as u32);
             ui::fill_rect(c, r, paper);
             ui::draw_rect(c, r, ink);
@@ -800,6 +924,60 @@ impl Graph {
         }
     }
 
+    /// The numbers along the axes, like Grapher: a label at every grid line (the same step the picture's
+    /// grid uses) beside the axis, kept inside the canvas, and the names x and y at the axes' ends.
+    fn draw_axes(&self, c: &mut Canvas, ctx: &Ctx, area: Rect) {
+        let plane = matches!(self.doc.mode, Mode::Function | Mode::Polar | Mode::Parametric);
+        if !plane || !self.doc.grid || self.shown.as_ref().is_none_or(|s| s.scale != 1) {
+            return;
+        }
+        let (fs, tm) = (ctx.fs, ctx.tm);
+        let faint = widgets::secondary_ink(tm);
+        let ink = tm.get_color("foreground");
+        let (w, h) = (area.width() as f64, area.height() as f64);
+        let v = self.doc.view;
+        let px = v.span / w.min(h).max(1.0);
+        let step = render::grid_step(px);
+        let to_x = |x: f64| area.x() + ((x - v.cx) / px + w / 2.0).round() as i32;
+        let to_y = |y: f64| area.y() + (-(y - v.cy) / px + h / 2.0).round() as i32;
+        let (ax, ay) = (to_x(0.0).clamp(area.x(), area.right() - 1), to_y(0.0).clamp(area.y(), area.bottom() - 1));
+        let lh = grid::ROW_H - 4;
+        let label_y = (ay + 2).min(area.bottom() - lh - 1);
+        let label_x_right = ax > area.x() + area.width() as i32 / 2;
+        let (x0, x1) = (v.cx - w / 2.0 * px, v.cx + w / 2.0 * px);
+        let mut k = (x0 / step).ceil();
+        while k * step <= x1 {
+            if k != 0.0 {
+                let t = fmt_num((k * step * 1e6).round() / 1e6);
+                let tx = to_x(k * step) - fs.measure_text(&t) / 2;
+                if tx > area.x() + 1 && tx + fs.measure_text(&t) < area.right() - 1 {
+                    fs.draw_text(c, tx, label_y, &t, faint);
+                }
+            }
+            k += 1.0;
+        }
+        let (y0, y1) = (v.cy - h / 2.0 * px, v.cy + h / 2.0 * px);
+        let mut k = (y0 / step).ceil();
+        while k * step <= y1 {
+            let t = fmt_num((k * step * 1e6).round() / 1e6);
+            if k != 0.0 {
+                let tw = fs.measure_text(&t);
+                let tx = if label_x_right { ax - 3 - tw } else { ax + 3 };
+                let ty = to_y(k * step) - lh / 2;
+                if ty > area.y() && ty + lh < area.bottom() - 1 {
+                    fs.draw_text(c, tx.clamp(area.x() + 1, area.right() - tw - 1), ty, &t, faint);
+                }
+            }
+            k += 1.0;
+        }
+        // The origin's 0, and the axes' names.
+        fs.draw_text(c, if label_x_right { ax - 3 - fs.measure_text("0") } else { ax + 3 }.clamp(area.x() + 1, area.right() - 8), label_y, "0", faint);
+        let xn = self.doc.mode.vars().first().copied().unwrap_or("x");
+        let xn = if xn == "theta" { "θ" } else { xn };
+        fs.draw_text(c, area.right() - 2 - fs.measure_text(xn), (ay - lh - 1).max(area.y() + 1), xn, ink);
+        fs.draw_text(c, (ax + 4).min(area.right() - 8), area.y() + 1, "y", ink);
+    }
+
     fn draw_panel(&self, c: &mut Canvas, ctx: &Ctx, l: &Layout) {
         let Some(p) = l.panel else { return };
         let (tm, fs) = (ctx.tm, ctx.fs);
@@ -813,7 +991,13 @@ impl Graph {
         let title = fit(fs, &tr_s(&self.doc.title), p.width() as i32 - 4 - mw - 6);
         fs.draw_text_bold(c, p.x() + 2, title_y, &title, ink);
         fs.draw_text(c, p.right() - 2 - mw, title_y, mode, faint);
-        ui::fill_rect(c, Rect::new(p.x(), ROWS_Y - 1, p.width(), 1), ink);
+        ui::fill_rect(c, Rect::new(p.x(), ROWS_Y - 1, grid::sw() as u32, 1), ink);
+        if let Some(t) = l.tools() {
+            let glyphs: [&[&str]; 4] = [&ICON_ZOOM_IN, &ICON_ZOOM_OUT, &ICON_CENTER, &ICON_RESET];
+            for (r, g) in t.iter().zip(glyphs) {
+                widgets::draw_icon_button(c, tm, *r, g, widgets::BtnState::default());
+            }
+        }
 
         let rows = self.rows();
         for (k, row) in rows.iter().enumerate().skip(self.scroll).take(l.visible_rows()) {
@@ -826,12 +1010,34 @@ impl Graph {
                 ink
             };
             let ty = widgets::text_origin(r.y(), grid::ROW_H);
+            // The formulas and the sliders are two lists: a rule between them.
+            if matches!(row, Row::Param(0)) || (k == self.doc.formulas.len() && !matches!(row, Row::Formula(_))) {
+                ui::fill_rect(c, Rect::new(r.x(), r.y(), r.width(), 1), line);
+            }
             match *row {
+                Row::Add => {
+                    fs.draw_text(c, r.x() + 2, ty, &fit(fs, &format!("+ {}", tr("Add formula")), r.width() as i32 - 4), if sel { col } else { faint });
+                }
                 Row::Formula(i) => {
-                    let text = format!("{}={}", self.doc.mode.slots()[i], self.doc.formulas[i]);
+                    let text = format!("{}={}", self.doc.slot_name(i), self.doc.formulas[i]);
                     let bad = self.error.as_ref().is_some_and(|e| e.0 == i);
-                    let text = fit(fs, &text, r.width() as i32 - 4 - if bad { 8 } else { 0 });
-                    fs.draw_text(c, r.x() + 2, ty, &text, col);
+                    let list = self.doc.is_list();
+                    let left = if list { CHECK_W } else { 2 };
+                    let text = fit(fs, &text, r.width() as i32 - left - 2 - if bad { 8 } else { 0 });
+                    if list {
+                        // Check box (the curve is drawn when ticked) and a sample of its line, which
+                        // is solid, dashed or dotted by the formula's place in the list.
+                        let b = Rect::new(r.x() + 2, r.y() + 3, 9, 9);
+                        ui::fill_rect(c, b, if sel { col } else { tm.get_color("widget_face_active") });
+                        ui::draw_rect(c, b, if sel { col } else { ink });
+                        if !self.doc.hidden[i] {
+                            let tick = if sel { tm.get_color("widget_face_active") } else { ink };
+                            ui::line(c, b.x() + 2, b.y() + 4, b.x() + 3, b.y() + 6, tick);
+                            ui::line(c, b.x() + 3, b.y() + 6, b.x() + 6, b.y() + 2, tick);
+                        }
+                    }
+                    let col = if list && self.doc.hidden[i] { faint } else { col };
+                    fs.draw_text(c, r.x() + left, ty, &text, col);
                     if bad {
                         fs.draw_text(c, r.right() - 8, ty, "!", col);
                     }
@@ -864,7 +1070,6 @@ impl Graph {
             let sb = widgets::ScrollBar::new(Rect::new(p.right() - 3, ROWS_Y, 3, (l.visible_rows() as i32 * grid::ROW_H) as u32), rows.len(), l.visible_rows(), self.scroll);
             sb.draw(c, tm, None);
         }
-        let _ = line;
     }
 
     fn draw_editor(&self, c: &mut Canvas, ctx: &Ctx, e: &Editor) {
@@ -878,10 +1083,9 @@ impl Graph {
         let mode = fit(fs, &mode, w - 2 * grid::MARGIN - fs.measure_text(tr("Edit formulas")) - 12);
         fs.draw_text(c, w - grid::MARGIN - fs.measure_text(&mode), title_y, &mode, faint);
         ui::fill_rect(c, Rect::new(grid::MARGIN, ROWS_Y - 1, (w - 2 * grid::MARGIN) as u32, 1), ink);
-        let slots = self.doc.mode.slots();
         for (k, le) in e.lines.iter().enumerate() {
             let r = editor_field(k);
-            let prefix = format!("{} =", slots[k]);
+            let prefix = format!("{} =", self.doc.slot_name(k));
             let f = widgets::Field { text: &le.text, caret: (k == e.focus).then_some(le.caret), prefix: &prefix, prefix_w: 24, ..Default::default() };
             widgets::draw_field(c, fs, tm, r, &f);
         }
@@ -890,9 +1094,9 @@ impl Graph {
         let y0 = editor_field(e.lines.len()).y();
         let rw = w - 2 * grid::MARGIN;
         let lines: [(String, Color); 3] = [
-            (tr(self.doc.mode.slot_hint(slots[e.focus])).to_string(), faint),
+            (tr(self.doc.mode.slot_hint(self.doc.slot_name(e.focus))).to_string(), faint),
             match &e.error {
-                Some((slot, msg)) => (format!("{} = ? {}", slots[*slot], msg), ink),
+                Some((slot, msg)) => (format!("{} = ? {}", self.doc.slot_name(*slot), msg), ink),
                 None => (format!("{} {}", tr("Functions:"), expr::FUNCS.iter().map(|f| f.0).collect::<Vec<_>>().join(" ")), faint),
             },
             {
@@ -956,11 +1160,11 @@ impl LauncherApp for Graph {
             k("Up / Down", "Choose a formula or slider"),
             k("Left / Right", "Move the slider (Shift: faster)"),
             k("Return", "Edit the formulas"),
+            k("N / H / Backspace", "Add / hide / delete a formula (function plot)"),
             k("Space", "Play / pause time t"),
             k("P", "Presets"),
             k("M", "Maximize the canvas"),
-            k("G", "Show / hide the grid"),
-            k("R", "New random seed"),
+            k("G / R", "Show / hide the grid / new random seed"),
             k("J / K / 0", "Zoom out / in / reset the view"),
             k("Drag / Wheel", "Move / zoom the plane"),
             k("Ctrl+Z / Ctrl+Y", "Undo / redo"),
@@ -986,6 +1190,7 @@ impl LauncherApp for Graph {
             MenuItem::new("save", "Save"),
             MenuItem::new("saveas", "Save As..."),
             MenuItem::new("export", "Export PNG"),
+            MenuItem::new("gcode", "Export G-code"),
         ]);
         v
     }
@@ -1016,6 +1221,7 @@ impl LauncherApp for Graph {
             ]);
         }
         v.push(MenuItem::new("export", "Export PNG"));
+        v.push(MenuItem::new("gcode", "Export G-code"));
         Some(v)
     }
 
@@ -1025,15 +1231,21 @@ impl LauncherApp for Graph {
     }
 
     fn open_path(&mut self, path: &Path) -> Result<(), String> {
-        self.load_file(path)
+        if self.dirty {
+            Self::read_file(path)?;
+            self.ask_unsaved(Next::File(path.to_path_buf()));
+        } else {
+            self.load_file(path)?;
+            self.modal = None;
+        }
+        Ok(())
     }
 
     fn request_close(&mut self) -> bool {
         if !self.dirty {
             return true;
         }
-        self.editor = None;
-        self.modal = Some(Dialog::new(DialogKind::Card(UnsavedCard::new(&self.doc.title)), Ask::Unsaved));
+        self.ask_unsaved(Next::Quit);
         false
     }
 
@@ -1081,7 +1293,21 @@ impl LauncherApp for Graph {
             }
             Keycode::Left => self.nudge(-1, shift),
             Keycode::Right => self.nudge(1, shift),
-            Keycode::Return | Keycode::KpEnter | Keycode::E => self.open_editor(),
+            Keycode::Return | Keycode::KpEnter | Keycode::E => match self.row() {
+                Row::Add => self.add_formula(),
+                _ => self.open_editor(),
+            },
+            Keycode::N | Keycode::Insert => self.add_formula(),
+            Keycode::H => {
+                if let Row::Formula(i) = self.row() {
+                    self.toggle_hidden(i);
+                }
+            }
+            Keycode::Delete | Keycode::Backspace => {
+                if let Row::Formula(i) = self.row() {
+                    self.delete_formula(i);
+                }
+            }
             Keycode::Space => self.playing = !self.playing,
             Keycode::P => self.ask_preset(),
             Keycode::PageUp | Keycode::PageDown => {
@@ -1140,7 +1366,20 @@ impl LauncherApp for Graph {
         let l = Layout::now(self.maximized);
         match ev {
             PointerEvent::Down { x, y, button: 0, clicks } => {
-                if contains(l.canvas(), x, y) {
+                if let Some(i) = l.tools().and_then(|t| t.iter().position(|r| contains(*r, x, y))) {
+                    match i {
+                        0 => self.zoom_at(0.8, None),
+                        1 => self.zoom_at(1.25, None),
+                        2 => self.change(Some("view".into()), |d| {
+                            d.view.cx = 0.0;
+                            d.view.cy = 0.0;
+                        }),
+                        _ => {
+                            let v = self.home_view;
+                            self.change(None, |d| d.view = v);
+                        }
+                    }
+                } else if contains(l.canvas(), x, y) {
                     if clicks >= 2 {
                         self.toggle_max();
                     } else {
@@ -1265,10 +1504,11 @@ mod tests {
     fn the_layout_at_320x170_keeps_to_the_grid() {
         let l = Layout::now(false);
         let p = l.panel.unwrap();
-        assert_eq!(l.frame, Rect::new(4, 18, 204, 149));
-        assert_eq!(p, Rect::new(212, 18, 104, 149));
-        assert_eq!(p.right(), grid::SCROLL_X + grid::SCROLL_W, "the panel ends at the right margin");
+        assert_eq!(p, Rect::new(0, 16, 104, 151));
+        assert_eq!(l.frame, Rect::new(104, 32, 216, 135));
+        assert_eq!(l.frame.right(), grid::SCREEN_W, "the canvas runs to the right edge");
         assert_eq!(l.frame.bottom() - 1, 166);
+        assert!(l.tools().unwrap().iter().all(|r| r.x() >= l.frame.x() && r.bottom() <= l.frame.y()), "the tools sit over the canvas");
         assert_eq!(l.visible_rows(), 8);
         assert!(l.row_rect(7).bottom() <= p.bottom(), "the last row fits");
         // A slider row: name, track and value do not overlap.
@@ -1278,6 +1518,57 @@ mod tests {
         assert!(s.thumb(100).bottom() <= l.row_rect(0).bottom() - 4, "the thumb and ticks stay in the row");
         let m = Layout::now(true);
         assert!(m.panel.is_none() && m.frame.width() == 318);
+    }
+
+    #[test]
+    fn a_function_plot_takes_more_formulas_hides_and_deletes_them() {
+        run(|g, ctx| {
+            g.switch_mode(Mode::Function);
+            assert_eq!(g.doc.formulas.len(), 1);
+            assert!(g.rows().contains(&Row::Add), "a function plot offers + Add formula");
+            // N adds a formula and opens it for typing.
+            key(g, ctx, Keycode::N);
+            assert_eq!(g.doc.formulas.len(), 2);
+            assert!(g.editor.is_some() && g.editor.as_ref().unwrap().focus == 1);
+            g.key(Keycode::U, Mod::LCTRLMOD, false, ctx);
+            g.text("qq*sin(x)", ctx);
+            key(g, ctx, Keycode::Return);
+            assert_eq!(g.doc.formulas[1], "qq*sin(x)");
+            assert!(g.doc.params.iter().any(|p| p.name == "qq"));
+            assert_eq!(g.doc.hidden, [false, false]);
+            // Two visible curves are both drawn; hiding the second takes it away.
+            finish(g);
+            let both = g.shown.as_ref().unwrap().raster.px.iter().filter(|v| **v == render::INK).count();
+            g.set_cursor(1);
+            key(g, ctx, Keycode::H);
+            assert_eq!(g.doc.hidden, [false, true]);
+            g.stale = true;
+            finish(g);
+            let one = g.shown.as_ref().unwrap().raster.px.iter().filter(|v| **v == render::INK).count();
+            assert!(one < both, "{one} < {both}");
+            // A click on the check box shows it again.
+            let l = Layout::now(false);
+            let r = l.row_rect(1);
+            g.pointer(PointerEvent::Down { x: r.x() + 4, y: r.y() + 6, button: 0, clicks: 1 }, ctx);
+            assert_eq!(g.doc.hidden, [false, false]);
+            // Delete takes the formula and its slider away; the last formula stays.
+            key(g, ctx, Keycode::Delete);
+            assert_eq!(g.doc.formulas.len(), 1);
+            assert!(g.doc.params.iter().all(|p| p.name != "qq"));
+            key(g, ctx, Keycode::Delete);
+            assert_eq!(g.doc.formulas.len(), 1);
+            // Undo brings the deleted one back.
+            g.undo();
+            assert_eq!(g.doc.formulas.len(), 2);
+        });
+    }
+
+    #[test]
+    fn gcode_needs_a_curve() {
+        run(|g, _| {
+            g.switch_mode(Mode::Terrain);
+            assert!(matches!(g.export_gcode(), AppAction::Toast(t) if t.contains("curves")));
+        });
     }
 
     #[test]
@@ -1458,6 +1749,49 @@ mod tests {
             assert_eq!(&png[1..4], b"PNG");
             let r = g.picture().unwrap();
             assert_eq!((r.w, r.h), (200, 140));
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn a_file_opened_from_outside_asks_before_replacing_unsaved_work() {
+        run(|g, ctx| {
+            let dir = std::env::temp_dir().join(format!("harbour-graph-outside-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let (mine, other) = (dir.join("mine.graph"), dir.join("other.graph"));
+            g.load_preset(4);
+            g.write(&other);
+            let theirs = g.doc.clone();
+            g.load_preset(0);
+            g.write(&mine);
+            let change = |g: &mut Graph| {
+                key(g, ctx, Keycode::Down);
+                key(g, ctx, Keycode::Right);
+                assert!(g.dirty);
+                g.doc.clone()
+            };
+            let edited = change(g);
+            // A file that does not parse is refused without a question.
+            std::fs::write(dir.join("bad.graph"), "hello").unwrap();
+            assert!(g.open_path(&dir.join("bad.graph")).is_err());
+            assert!(g.modal.is_none() && g.dirty && g.doc == edited);
+            // Cancel keeps the graph.
+            g.open_path(&other).unwrap();
+            assert!(g.modal.is_some() && g.doc == edited);
+            key(g, ctx, Keycode::Escape);
+            assert!(g.modal.is_none() && g.dirty && g.doc == edited && g.path.as_deref() == Some(mine.as_path()));
+            // Save writes the old graph, opens the new one, and does not leave the app.
+            g.open_path(&other).unwrap();
+            assert!(!matches!(key(g, ctx, Keycode::S), AppAction::Quit));
+            assert_eq!(Doc::from_text(&std::fs::read_to_string(&mine).unwrap()).unwrap().0, edited);
+            assert!(!g.dirty && g.doc == theirs && g.path.as_deref() == Some(other.as_path()));
+            // Don't Save opens it and leaves the old file alone.
+            let before = std::fs::read_to_string(&other).unwrap();
+            g.change(None, |d| d.grid = !d.grid);
+            g.open_path(&mine).unwrap();
+            assert!(!matches!(key(g, ctx, Keycode::D), AppAction::Quit));
+            assert_eq!(std::fs::read_to_string(&other).unwrap(), before);
+            assert!(!g.dirty && g.doc == edited);
             let _ = std::fs::remove_dir_all(&dir);
         });
     }

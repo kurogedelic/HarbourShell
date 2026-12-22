@@ -395,6 +395,15 @@ impl FontSystem {
         }
     }
 
+    /// One ASCII character for a fixed grid (the terminal), at `x` as the Latin face has it: the
+    /// proportional layout of [`Self::draw_text`] trims the blank left of the ink, which would
+    /// push `i` or `.` against the left of its cell. False when the face has no such glyph.
+    pub fn draw_cell(&self, c: &mut Canvas, x: i32, y: i32, ch: char, color: Color) -> bool {
+        let Some(g) = self.body_latin.as_ref().filter(|_| ch.is_ascii_graphic()).and_then(|l| l.glyph_unicode(ch as u32)) else { return false };
+        self.draw_jis_glyph(c, x, y + self.latin_dy, g, color);
+        true
+    }
+
     pub fn draw_text_bold(&self, c: &mut Canvas, x: i32, y: i32, text: &str, color: Color) {
         // Bold: glyphs smear right by one pixel (see `draw_jis_glyph`), keeping 1 px gaps open.
         BOLD.with(|b| b.set(true));
@@ -545,4 +554,23 @@ pub fn load_display_font() -> Option<crate::pdfont::PlaydateFont> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grid_cell_keeps_the_place_of_a_narrow_letter() {
+        let face = crate::bdf::BdfFont::load(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/fonts/shnm6x12r.bdf")).unwrap();
+        let mut fs = FontSystem::new();
+        fs.body_latin = Some(face);
+        for ch in ['i', '.', 'l', 'M'] {
+            let (first, _) = ink_cols(fs.body_latin.as_ref().unwrap().glyph_unicode(ch as u32).unwrap());
+            let mut c = Canvas::new(crate::gfx::Surface::new(8, 14));
+            assert!(fs.draw_cell(&mut c, 0, 0, ch, Color::RGB(255, 255, 255)));
+            let drawn = (0..8).find(|&x| (0..14).any(|y| c.surface().get(x, y) != Some(0)));
+            assert_eq!(drawn, Some(first), "{ch}");
+        }
+    }
 }

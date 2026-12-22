@@ -1,0 +1,89 @@
+# Stacks sample: three cards, buttons that go next / answer / put / repeat.
+stack "Harbour Demo" 320 154
+script:
+on openStack
+end openStack
+endscript
+background "Main"
+field "title" 8 6 304 20 locked text "Welcome to Stacks"
+field "out" 8 36 304 56 locked
+card "Hello"
+bgtext "title" "Card 1: Hello"
+button "Next" 236 120 76 24
+script:
+on mouseUp
+  go next
+end mouseUp
+endscript
+button "Answer" 8 120 76 24
+script:
+on mouseUp
+  answer "Do you like boats?" with "No" or "Yes"
+  if it is "Yes" then
+    put "Anchors aweigh!" into field "out"
+  else
+    put "Maybe next time." into field "out"
+  end if
+end mouseUp
+endscript
+button "Ask" 92 120 60 24
+script:
+on mouseUp
+  ask "Your name?" with "Sailor"
+  put "Hello, " & it & "!" into field "out"
+end mouseUp
+endscript
+card "Counting"
+bgtext "title" "Card 2: Counting"
+button "Count" 8 120 76 24
+script:
+on mouseUp
+  put empty into s
+  repeat with i = 1 to 5
+    put s & i & " " into s
+  end repeat
+  put "Counted: " & s into field "out"
+end mouseUp
+endscript
+button "Sum" 92 120 60 24
+script:
+on mouseUp
+  put 0 into n
+  repeat 4 times
+    put n + 10 into n
+  end repeat
+  put "4 x 10 = " & n into field "out"
+end mouseUp
+endscript
+button "Prev" 160 120 60 24
+script:
+on mouseUp
+  go previous
+end mouseUp
+endscript
+button "Next" 236 120 76 24
+script:
+on mouseUp
+  go next
+end mouseUp
+endscript
+card "Words"
+bgtext "title" "Card 3: Words"
+script:
+on openCard
+  put "the quick brown fox" into s
+  put "Word 2: " & word 2 of s & return & "Last: " & last word of s into field "out"
+end openCard
+endscript
+button "Back to 1" 236 120 76 24
+script:
+on mouseUp
+  go to card 1
+end mouseUp
+endscript
+button "Prev" 8 120 60 24
+script:
+on mouseUp
+  go previous
+end mouseUp
+endscript

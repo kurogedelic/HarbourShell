@@ -11,8 +11,8 @@ so the demo video needs no one at the keyboard. The same script runs on the Mac 
 
 ## Script syntax
 Tokens separated by commas or newlines, `#` starts a comment. Everything in docs/DESIGN.md "Test hooks" plus:
-`theme:N[:invert]` (instant; N = 0 Amber, 1 Sky, 2 Mobile, 3 Terminal; config.json is rewritten),
-`theme-ui:N` (walks Settings > Display > Theme with Left/Right; the Theme row must be selected),
+`theme:N[:invert]` (instant; N = 0 Amber, 1 Sky, 2 Mobile, 3 Terminal, 4 Platinum; switches to Classic, config.json is rewritten),
+`theme-ui:N` (walks Settings > Appearance > Theme with Left/Right; the Theme row must be selected),
 `goto:Name` (Home selection jumps to that tile, so chapters do not depend on tile order),
 `include:path` (relative to the including file). Scripts disable the screen-off timer.
 Parts that only mean something on real hardware are marked `DEVICE ONLY` in the chapters.

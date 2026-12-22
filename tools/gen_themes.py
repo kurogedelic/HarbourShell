@@ -19,11 +19,9 @@ PALETTES = {
     "terminal": ("Terminal", ["#010A02", "#0B3D1A", "#1FA043", "#59F07F", "#D3FFDF"]),
     # light greys with a cool cast in the mid tones: a quiet, neutral desk
     "platinum": ("Platinum", ["#101014", "#555566", "#9999AA", "#DDDDDD", "#FFFFFF"]),
-    # System 7-inspired multicolour experiment: still five tones for the shell pipeline, but the
-    # mid tones carry teal/lavender hue so accents read as colour without retinting every icon.
-    # Cost: one YAML + Settings entry. Full 8/16-colour System 7 (per-pixel hue on icons, dither
-    # patterns, menu rainbow) would need asset layers and widget role growth — not this generator.
-    "classic": ("Classic Color", ["#1A1028", "#2F6F6A", "#7B6BA8", "#C9D5C0", "#F4F0E6"]),
+    # The Multicolor appearance: light grey windows and menu bar with bevels, white lists. Its other
+    # colours are in RELIEF_ROLES; the desk's colour is the user's (settings.rs, DESK_COLOURS).
+    "multicolor": ("Multicolor", ["#000000", "#3A3A52", "#777788", "#DDDDDD", "#FFFFFF"]),
     # Grey panels (HARBOUR_PANEL=gray or an 8-bit grey driver): five greys. Not offered on colour screens.
     "gray": ("Gray", ["#000000", "#404040", "#808080", "#C0C0C0", "#FFFFFF"]),
     # Black-and-white panels (Sharp memory LCDs): the panel shows black, white and an ordered dither
@@ -44,6 +42,15 @@ MONO_ROLES = {
     "select_bg": "black",
     "select_fg": "white",
     "tile_sel_bg": "mid",
+}
+
+# Multicolor's own colours. `bevel_light` is what turns the raised look on (ThemeManager::relief):
+# window frames, title bars with a fine grid, bevelled buttons, menus and scroll bars.
+RELIEF_ROLES = {
+    "desk_bg": "#9999CC", "list_bg": "#FFFFFF", "title_idle": "#EEEEEE", "thumb": "#AAAAEE",
+    "bevel_light": "#FFFFFF", "bevel_dark": "#999999",
+    "surface_alt": "#CCCCCC", "accent_soft": "#CCCCFF", "line": "#999999",
+    "select_bg": "#666699", "select_fg": "#FFFFFF", "tile_sel_bg": "#666699",
 }
 
 
@@ -110,12 +117,20 @@ def theme(name, title, tones, invert):
             key = l.strip().split(":")[0]
             if key in MONO_ROLES:
                 lines[i] = f'  {key}: "{tone[MONO_ROLES[key]]}"'
+    if name == "multicolor":
+        own = dict(RELIEF_ROLES)
+        for i, l in enumerate(lines):
+            key = l.strip().split(":")[0]
+            if key in own:
+                lines[i] = f'  {key}: "{own.pop(key)}"'
+        lines += [f'  {k}: "{v}"' for k, v in own.items()]
     return n, "\n".join(lines) + "\n"
 
 
 root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "themes")
 for name, (title, tones) in PALETTES.items():
-    for invert in (False, True):
+    # Invert belongs to the Classic palettes.
+    for invert in (False,) if name == "multicolor" else (False, True):
         n, text = theme(name, title, tones, invert)
         with open(os.path.join(root, f"theme-{n}.yaml"), "w") as f:
             f.write(text)

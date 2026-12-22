@@ -12,6 +12,7 @@ pub mod devices;
 pub mod devtree;
 pub mod files;
 pub mod graph;
+pub mod harbourstack;
 pub mod harbourtalk;
 pub mod imageviewer;
 pub mod infoscope;
@@ -29,6 +30,7 @@ pub mod paint_model;
 pub mod recorder;
 pub mod sheet;
 pub mod timer;
+pub mod palette32;
 pub mod tone;
 pub mod yacht;
 pub mod yacht_synth;
@@ -53,6 +55,7 @@ pub const REGISTRY: &[AppDef] = &[
     AppDef { id: "infoscope", name: "Infoscope", make: infoscope::make },
     AppDef { id: "yacht", name: "Yacht", make: yacht::make },
     AppDef { id: "harbourtalk", name: "HarbourTalk", make: harbourtalk::make },
+    AppDef { id: "harbourstack", name: "Stacks", make: harbourstack::make },
 ];
 
 #[cfg(test)]

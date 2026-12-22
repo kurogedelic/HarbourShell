@@ -63,6 +63,7 @@ const LEGACY: &[(&str, &str)] = &[
     ("Browser", "browser"),
     ("Calendar", "calendar"),
     ("Interceptor", "interceptor"),
+    ("HarbourStack", "harbourstack"),
 ];
 
 impl Builtin {
@@ -195,7 +196,7 @@ pub fn scan(root: &Path) -> Vec<Package> {
                 aliases: Vec::new(),
                 builtin: b,
             }),
-            None => eprintln!("[apps] no package for {id} in {}", root.display()),
+            None => eprintln!("[apps] no package for {id} in {} (or it is hidden)", root.display()),
         }
     }
     out
@@ -228,12 +229,18 @@ pub fn icon_for_name(name: &str) -> Option<Package> {
     c.iter().find(|p| normalize(&p.name) == n || normalize(&p.id) == n || p.aliases.iter().any(|a| normalize(a) == n)).cloned()
 }
 
-/// Load each package's icon (`app/<id>/icon`) and its `res/` PNGs (`app/<id>/res/...`) into the store.
+/// Load each package's icon (`app/<id>/icon`; `icons/color.png` is its colour picture) and its `res/` PNGs (`app/<id>/res/...`) into the store.
 pub fn load_assets(assets: &mut crate::assets::AssetStore, pkgs: &[Package]) {
     for p in pkgs {
         if let Some(icon) = &p.icon {
             if let Err(e) = assets.load_icon_file(&icon_key(&p.id), icon) {
                 eprintln!("[apps] {}: icon {}: {e}", p.id, icon.display());
+            }
+        }
+        let colour = p.dir.join("icons/color.png");
+        if colour.is_file() {
+            if let Err(e) = assets.load_colour_file(&icon_key(&p.id), &colour) {
+                eprintln!("[apps] {}: icon {}: {e}", p.id, colour.display());
             }
         }
         let res = p.dir.join("res");
@@ -255,7 +262,8 @@ mod tests {
     fn every_builtin_has_a_package_with_an_icon() {
         let pkgs = scan(&repo_apps());
         let ids: Vec<&str> = pkgs.iter().map(|p| p.id.as_str()).collect();
-        let want: Vec<&str> = builtins().iter().map(|(i, _)| *i).collect();
+        // Snake is kept in the tree but hidden (`NoDisplay=true` in its .desktop file).
+        let want: Vec<&str> = builtins().iter().map(|(i, _)| *i).filter(|i| *i != "snake").collect();
         assert_eq!(ids, want, "found from apps/, in Home order");
         for p in &pkgs {
             assert!(p.icon.is_some(), "{} has icon.png", p.id);

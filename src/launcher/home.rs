@@ -8,6 +8,8 @@ use crate::gfx::Color;
 use crate::gfx::Rect;
 use crate::gfx::Canvas;
 
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::assets::{AssetStore, IconPalette};
@@ -25,16 +27,16 @@ const CELL_W: i32 = 76;
 const CELL_H: i32 = 52;
 /// A tile (icon + name) is 44 px high; the 8 px below it are the gap to the next row.
 const TILE_H: i32 = 44;
-const GRID_X: i32 = 4;
+const GRID_X: i32 = 0;
 /// 2 px below the menu strip's rule (y 15): the selection square of the first row starts here.
 const GRID_Y: i32 = 18;
 const ICON: u32 = 32;
 
 /// List view geometry.
-const LIST_X: i32 = 5;
+const LIST_X: i32 = 0;
 /// 10 rows of 15 px from y 18: plates y 18..166, 2 px clear of the menu strip's rule and of the bottom.
 const LIST_Y: i32 = 18;
-const LIST_COL_W: i32 = 155;
+const LIST_COL_W: i32 = 152;
 const LIST_ROW_H: i32 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +53,7 @@ fn shown_name(item: &Item) -> String {
         Kind::Recent => crate::launcher::i18n::tr("Recent").to_string(),
         Kind::App => match &item.target {
             Target::Builtin(b) => crate::launcher::packages::find(b.id()).map(|p| p.shown_name()).unwrap_or_else(|| item.name.clone()),
-            Target::External(_) => item.name.clone(),
+            Target::External(_) | Target::Path(_) => item.name.clone(),
         },
         _ => item.name.clone(),
     }
@@ -90,6 +92,8 @@ pub enum Target {
     Builtin(Builtin),
     /// `.desktop` id of an external app.
     External(String),
+    /// A file or folder lying on the desk (the desk folder's own content).
+    Path(PathBuf),
 }
 
 /// What a displayed entry is.
@@ -102,6 +106,10 @@ pub enum Kind {
     Back,
     /// The virtual "Recent" folder (not stored in folders.json).
     Recent,
+    /// A file in the desk folder (desk only).
+    File,
+    /// A folder in the desk folder (desk only).
+    Dir,
 }
 
 /// `Home::open` value of the virtual Recent folder.
@@ -132,6 +140,7 @@ impl Item {
         match &self.target {
             Target::External(id) => id.clone(),
             Target::Builtin(b) => b.id().to_string(),
+            Target::Path(p) => format!("path:{}", p.display()),
         }
     }
 }
@@ -142,6 +151,8 @@ pub enum HomeAction {
     Open(usize),
     /// On a desk: open this folder (index into `Home::folders`) in a window of its own.
     OpenFolder(usize),
+    /// On a desk: open this file (an app picks it up) or folder (Files) from the desk folder.
+    OpenPath(PathBuf),
     /// A folder opened or closed: the host plays the zoom rectangle.
     Zoom { from: Rect, to: Rect },
 }
@@ -156,16 +167,30 @@ pub struct Drag {
     pub active: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DragEnd {
     /// It was a plain click.
     NotDragging,
     /// Dropped outside any target: nothing changed.
     Cancelled,
     Moved,
+    /// Files and folders dropped on a folder of the desk folder: the host moves them into `dir`.
+    FilesInto { dir: PathBuf, files: Vec<PathBuf> },
 }
 
 pub const DRAG_SLOP: i32 = 6;
+
+/// A rubber band being pulled over the empty desk.
+#[derive(Clone, Debug)]
+struct Band {
+    start: (i32, i32),
+    pos: (i32, i32),
+    /// What was marked before (kept when the band was started to add to the selection).
+    base: HashSet<String>,
+    additive: bool,
+    /// Set once the pointer has moved more than [`DRAG_SLOP`].
+    moved: bool,
+}
 
 pub struct Home {
     /// What is shown now: the top level (folders, then loose apps) or one folder's apps.
@@ -188,6 +213,17 @@ pub struct Home {
     /// right edge, top to bottom, on the desk's own background; there is no list view and no
     /// scrolling.
     pub desk: bool,
+    /// The desk folder's files and folders, shown after the apps on a desk.
+    pub desk_files: Vec<Item>,
+    /// Where the user put icons on the desk: item id -> (column from the right edge, row from the
+    /// top). Items without an entry fill the free slots in the usual order. Saved in `desk_layout.json`.
+    slots: HashMap<String, (i32, i32)>,
+    layout_path: Option<PathBuf>,
+    /// The slot of every item for one surface size (see [`Home::desk_table`]); dropped on any change.
+    slot_cache: RefCell<Option<((i32, i32), Vec<(i32, i32)>)>>,
+    /// On a desk: the ids of the tiles marked together (empty = just the selected one).
+    marked: HashSet<String>,
+    band: Option<Band>,
 }
 
 impl Home {
@@ -206,9 +242,46 @@ impl Home {
             recent: Vec::new(),
             recent_path: None,
             desk: false,
+            desk_files: Vec::new(),
+            slots: HashMap::new(),
+            layout_path: None,
+            slot_cache: RefCell::new(None),
+            marked: HashSet::new(),
+            band: None,
         };
         h.relayout(None);
         h
+    }
+
+    /// The desk folder's content changed: show `files` (see [`desk_items`]) after the apps.
+    pub fn set_desk_files(&mut self, files: Vec<Item>) {
+        let keep = self.sel_id();
+        self.desk_files = files;
+        self.relayout(keep);
+    }
+
+    /// The files and folders of the desk folder a command acts on: the marked ones, else the selected one.
+    pub fn selected_paths(&self) -> Vec<PathBuf> {
+        if self.marked.len() > 1 {
+            self.items
+                .iter()
+                .filter(|i| self.marked.contains(&item_id(i)))
+                .filter_map(|i| match (&i.kind, &i.target) {
+                    (Kind::File | Kind::Dir, Target::Path(p)) => Some(p.clone()),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            self.selected_path().into_iter().collect()
+        }
+    }
+
+    /// The path of the selected file or folder from the desk folder.
+    pub fn selected_path(&self) -> Option<PathBuf> {
+        match self.items.get(self.selected) {
+            Some(Item { kind: Kind::File | Kind::Dir, target: Target::Path(p), .. }) => Some(p.clone()),
+            _ => None,
+        }
     }
 
     /// Load folders from `path` and save every change there.
@@ -302,6 +375,7 @@ impl Home {
 
     /// Rebuild `items` from `all` + folders + the open folder; keep the selection on `keep`.
     fn relayout(&mut self, keep: Option<String>) {
+        self.slot_cache.replace(None);
         let recent_empty = self.recent_items().is_empty();
         if self.open.map_or(false, |i| if i == RECENT { recent_empty } else { i >= self.folders.list.len() }) {
             self.open = None;
@@ -358,9 +432,17 @@ impl Home {
                     });
                 }
                 items.extend(self.all.iter().filter(|i| !self.folders.contains(&i.key())).cloned());
+                if self.desk {
+                    items.extend(self.desk_files.iter().cloned());
+                }
             }
         }
         self.items = items;
+        if !self.marked.is_empty() {
+            let ids: HashSet<String> = self.items.iter().map(item_id).collect();
+            self.marked.retain(|m| ids.contains(m));
+        }
+        self.band = None;
         self.selected = keep
             .and_then(|id| self.items.iter().position(|i| item_id(i) == id))
             .unwrap_or(0)
@@ -566,9 +648,25 @@ impl Home {
     /// Context menu (right click): on a tile (already selected) or on empty space.
     pub fn context_entries(&self, on_tile: bool) -> Vec<(&'static str, &'static str)> {
         if !on_tile {
-            return vec![("hf_new", "New Folder..."), ("hf_auto", "Auto-organize...")];
+            let mut v = vec![("hf_new", "New Folder..."), ("hf_auto", "Auto-organize...")];
+            if self.desk_grid() {
+                v.push(("hf_cleanup", "Clean Up"));
+            }
+            return v;
+        }
+        // Several tiles marked together: what can be done to all of them.
+        if self.marked.len() > 1 {
+            if !self.selected_paths().is_empty() {
+                return vec![("hf_trash", "Move to Trash")];
+            }
+            return vec![("hf_new", "New Folder...")];
         }
         let mut v = vec![("hf_open", "Open")];
+        // A file or folder of the desk folder: open it, or put it in the Trash.
+        if matches!(self.selected_kind(), Some(Kind::File | Kind::Dir)) {
+            v.push(("hf_trash", "Move to Trash"));
+            return v;
+        }
         let in_folder = self
             .items
             .get(self.selected)
@@ -596,7 +694,7 @@ impl Home {
         self.drag = self
             .items
             .get(idx)
-            .filter(|i| i.kind == Kind::App)
+            .filter(|i| i.kind == Kind::App || (self.desk_grid() && matches!(i.kind, Kind::File | Kind::Dir | Kind::Folder(_))))
             .map(|_| Drag { idx, start: (x, y), pos: (x, y), active: false });
     }
 
@@ -609,12 +707,45 @@ impl Home {
             }
             return false;
         }
+        if let Some(b) = self.band.as_mut() {
+            b.pos = (x, y);
+            if (x - b.start.0).abs() > DRAG_SLOP || (y - b.start.1).abs() > DRAG_SLOP {
+                b.moved = true;
+            }
+            self.apply_band();
+            return false;
+        }
         let Some(d) = self.drag.as_mut() else { return false };
         d.pos = (x, y);
         if !d.active && ((x - d.start.0).abs() > DRAG_SLOP || (y - d.start.1).abs() > DRAG_SLOP) {
             d.active = true;
         }
         d.active
+    }
+
+    /// The files and folders (not apps) of the drag in progress.
+    pub fn dragged_files(&self) -> Vec<PathBuf> {
+        let Some(d) = self.drag.filter(|d| d.active) else { return Vec::new() };
+        self.group_of(d.idx)
+            .into_iter()
+            .filter_map(|i| match (&self.items[i].kind, &self.items[i].target) {
+                (Kind::File | Kind::Dir, Target::Path(p)) => Some(p.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The drag was dropped somewhere else: the tiles stay where they are.
+    pub fn cancel_drag(&mut self) {
+        self.drag = None;
+    }
+
+    /// The folder on the desk under the pointer.
+    pub fn folder_at(&self, x: i32, y: i32) -> Option<PathBuf> {
+        match self.hit(x, y).map(|i| (&self.items[i].kind, &self.items[i].target)) {
+            Some((Kind::Dir, Target::Path(p))) => Some(p.clone()),
+            _ => None,
+        }
     }
 
     pub fn is_dragging(&self) -> bool {
@@ -625,6 +756,10 @@ impl Home {
     /// `..` tile or the strip above the grid for the top level.
     pub fn drop_target(&self, x: i32, y: i32) -> Option<Dest> {
         let d = self.drag.filter(|d| d.active)?;
+        // Only apps are filed in a folder; files and folders on the desk just change places.
+        if self.items.get(d.idx).map_or(true, |i| i.kind != Kind::App) {
+            return None;
+        }
         // Recent only holds shortcuts: nothing is filed in or out of it.
         if self.open == Some(RECENT) {
             return None;
@@ -639,7 +774,8 @@ impl Home {
         match self.items[i].kind {
             Kind::Folder(f) => Some(Dest::Folder(f)),
             Kind::Back => Some(Dest::Top),
-            Kind::App | Kind::Recent => None,
+            // Files lie where they are: nothing is filed into or out of the desk folder here.
+            Kind::App | Kind::Recent | Kind::File | Kind::Dir => None,
         }
     }
 
@@ -649,17 +785,63 @@ impl Home {
             self.sb_drag = false;
             return DragEnd::NotDragging;
         }
+        if let Some(b) = self.band.take() {
+            // A plain click on empty desk lets go of everything.
+            if !b.moved && !b.additive {
+                self.marked.clear();
+            }
+            return DragEnd::NotDragging;
+        }
         let Some(d) = self.drag else { return DragEnd::NotDragging };
         if !d.active {
             self.drag = None;
+            // A plain click on one of several marked tiles leaves just that one.
+            if self.is_marked(d.idx) {
+                self.collapse_to(d.idx);
+            }
             return DragEnd::NotDragging;
         }
+        // Files and folders dropped on a folder of the desk folder go into it.
+        if let Some(t) = self.file_drop_dir(&d, x, y) {
+            let files: Vec<PathBuf> = self
+                .group_of(d.idx)
+                .into_iter()
+                .filter_map(|i| match (&self.items[i].kind, &self.items[i].target) {
+                    (Kind::File | Kind::Dir, Target::Path(p)) => Some(p.clone()),
+                    _ => None,
+                })
+                .collect();
+            let dir = match &self.items[t].target {
+                Target::Path(p) => p.clone(),
+                _ => PathBuf::new(),
+            };
+            self.drag = None;
+            self.marked.clear();
+            return DragEnd::FilesInto { dir, files };
+        }
         let dest = self.drop_target(x, y);
-        let key = self.items.get(d.idx).map(|i| i.key());
+        let group = self.group_of(d.idx);
+        let keys: Vec<String> = group.iter().filter(|&&i| self.items[i].kind == Kind::App).map(|&i| self.items[i].key()).collect();
+        let targets = if dest.is_none() && self.desk_grid() { self.group_targets(&d, x, y) } else { Vec::new() };
+        let moves: Vec<(String, (i32, i32))> = targets.iter().filter(|(i, _)| self.items.get(*i).is_some()).map(|&(i, s)| (item_id(&self.items[i]), s)).collect();
+        let before = self.desk_table();
+        let changed = targets.iter().any(|&(i, s)| before.get(i) != Some(&s));
         self.drag = None;
-        match (dest, key) {
-            (Some(dest), Some(key)) => {
-                self.move_key(&key, dest);
+        match dest {
+            Some(dest) if !keys.is_empty() => {
+                for key in keys {
+                    self.move_key(&key, dest);
+                }
+                self.marked.clear();
+                DragEnd::Moved
+            }
+            // On a desk tiles dropped on open desk stay where they are put.
+            None if self.desk_grid() && changed => {
+                for (id, slot) in moves {
+                    self.slots.insert(id, slot);
+                }
+                self.slot_cache.replace(None);
+                self.save_layout();
                 DragEnd::Moved
             }
             _ => DragEnd::Cancelled,
@@ -690,12 +872,158 @@ impl Home {
         self.relayout(keep);
     }
 
+    /// Load where icons were put on the desk from `path` and save every move there.
+    pub fn set_desk_layout_path(&mut self, path: PathBuf) {
+        self.slots = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| {
+                v.get("slots")?.as_object().map(|m| {
+                    m.iter()
+                        .filter_map(|(k, v)| {
+                            let a = v.as_array()?;
+                            Some((k.clone(), (a.first()?.as_i64()? as i32, a.get(1)?.as_i64()? as i32)))
+                        })
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
+        self.layout_path = Some(path);
+        self.slot_cache.replace(None);
+    }
+
+    fn save_layout(&self) {
+        let Some(p) = &self.layout_path else { return };
+        let slots: serde_json::Map<String, serde_json::Value> = self.slots.iter().map(|(k, (c, r))| (k.clone(), serde_json::json!([c, r]))).collect();
+        let text = serde_json::json!({ "version": 1, "slots": slots }).to_string();
+        let write = || -> std::io::Result<()> {
+            if let Some(d) = p.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            let tmp = p.with_extension("json.tmp");
+            std::fs::write(&tmp, text)?;
+            std::fs::rename(&tmp, p)
+        };
+        if let Err(e) = write() {
+            eprintln!("[desk] cannot save {}: {e}", p.display());
+        }
+    }
+
+    /// Put every icon back in the usual order (the desk's "Clean Up").
+    pub fn clean_up(&mut self) {
+        if self.slots.is_empty() {
+            return;
+        }
+        self.slots.clear();
+        self.slot_cache.replace(None);
+        self.save_layout();
+    }
+
+    /// On a desk: the slot (column from the right edge, row from the top) of every item. An icon the
+    /// user put somewhere keeps its slot when it still fits; the others fill the free slots down the
+    /// columns from the right edge.
+    fn desk_table(&self) -> Vec<(i32, i32)> {
+        let size = (grid::sw(), grid::sh());
+        if let Some((s, t)) = &*self.slot_cache.borrow() {
+            if *s == size && t.len() == self.items.len() {
+                return t.clone();
+            }
+        }
+        let rows = self.desk_rows() as i32;
+        let mut taken: HashSet<(i32, i32)> = HashSet::new();
+        let mut out: Vec<Option<(i32, i32)>> = vec![None; self.items.len()];
+        for (i, it) in self.items.iter().enumerate() {
+            if let Some(&(c, r)) = self.slots.get(&item_id(it)) {
+                if c >= 0 && (0..rows).contains(&r) && taken.insert((c, r)) {
+                    out[i] = Some((c, r));
+                }
+            }
+        }
+        let mut next = (0, 0);
+        let table: Vec<(i32, i32)> = out
+            .into_iter()
+            .map(|slot| {
+                slot.unwrap_or_else(|| loop {
+                    let here = next;
+                    next = if here.1 + 1 >= rows { (here.0 + 1, 0) } else { (here.0, here.1 + 1) };
+                    if taken.insert(here) {
+                        break here;
+                    }
+                })
+            })
+            .collect();
+        self.slot_cache.replace(Some((size, table.clone())));
+        table
+    }
+
+    /// Where on the surface a slot's tile starts (None when it would not fit on the surface).
+    fn slot_origin(slot: (i32, i32)) -> Option<(i32, i32)> {
+        let x = grid::sw() - 8 - (slot.0 + 1) * CELL_W + 4;
+        (x >= 0).then_some((x, GRID_Y + 6 + slot.1 * CELL_H))
+    }
+
+    /// The slot a point on the desk belongs to (the nearest one on the surface).
+    fn slot_at(&self, px: i32, py: i32) -> (i32, i32) {
+        let rows = self.desk_rows() as i32;
+        let max_col = ((grid::sw() - 8 + 4) / CELL_W - 1).max(0);
+        let col = (grid::sw() - 4 - px - 1).div_euclid(CELL_W).clamp(0, max_col);
+        let row = (py - GRID_Y - 6).div_euclid(CELL_H).clamp(0, rows - 1);
+        (col, row)
+    }
+
+    /// `want` if it is not in `taken` and on the surface, else the nearest slot that is free.
+    fn nearest_free(&self, taken: &HashSet<(i32, i32)>, want: (i32, i32)) -> (i32, i32) {
+        let rows = self.desk_rows() as i32;
+        let max_col = ((grid::sw() - 8 + 4) / CELL_W - 1).max(0);
+        let free = |s: (i32, i32)| (0..=max_col).contains(&s.0) && (0..rows).contains(&s.1) && !taken.contains(&s);
+        for radius in 0..=(max_col + rows) {
+            for dc in -radius..=radius {
+                for dr in [radius - dc.abs(), -(radius - dc.abs())] {
+                    let s = (want.0 + dc, want.1 + dr);
+                    if free(s) {
+                        return s;
+                    }
+                }
+            }
+        }
+        want
+    }
+
+    /// `want` if free for item `idx`, else the nearest free slot.
+    fn free_slot_near(&self, idx: usize, want: (i32, i32)) -> (i32, i32) {
+        let table = self.desk_table();
+        let taken: HashSet<(i32, i32)> = table.iter().enumerate().filter(|(i, _)| *i != idx).map(|(_, s)| *s).collect();
+        self.nearest_free(&taken, want)
+    }
+
+    /// Where a drag of tile `d.idx` released at (x, y) would put the tiles it carries: each moves by
+    /// the same number of slots as the dragged one and settles in the nearest free slot.
+    fn group_targets(&self, d: &Drag, x: i32, y: i32) -> Vec<(usize, (i32, i32))> {
+        let table = self.desk_table();
+        let Some(&from) = table.get(d.idx) else { return Vec::new() };
+        let want = self.slot_at(x, y);
+        let (dc, dr) = (want.0 - from.0, want.1 - from.1);
+        let group = self.group_of(d.idx);
+        let mut taken: HashSet<(i32, i32)> = table.iter().enumerate().filter(|(i, _)| !group.contains(i)).map(|(_, s)| *s).collect();
+        let mut out = Vec::new();
+        // The dragged tile first, so it gets the slot under the pointer when it can.
+        let mut order = group.clone();
+        order.sort_by_key(|&i| i != d.idx);
+        for i in order {
+            let at = table[i];
+            let slot = self.nearest_free(&taken, (at.0 + dc, at.1 + dr));
+            taken.insert(slot);
+            out.push((i, slot));
+        }
+        out
+    }
+
     /// On a desk: the width the icon columns take at the right edge (windows open left of it).
     pub fn desk_icons_w(&self) -> i32 {
         if !self.desk_grid() {
             return 0;
         }
-        let cols = self.items.len().div_ceil(self.desk_rows()).max(1) as i32;
+        let cols = self.desk_table().iter().map(|s| s.0 + 1).max().unwrap_or(1).max(1);
         cols * CELL_W + 8
     }
 
@@ -762,6 +1090,10 @@ impl Home {
         // F / X / Z / C are the Fn-layer arrows (Up / Down / Left / Right) on the
         // Cardputer keyboard; on the home screen they work without holding Fn.
         let key = crate::platform::keys::arrow_alias(key);
+        if key == Keycode::Escape && !self.marked.is_empty() {
+            self.marked.clear();
+            return HomeAction::None;
+        }
         if self.open.is_some() && matches!(key, Keycode::Escape | Keycode::Backspace) {
             return self.close_folder();
         }
@@ -792,36 +1124,31 @@ impl Home {
             return HomeAction::None;
         }
         if self.desk_grid() {
-            // Columns run from the right edge leftwards, top to bottom.
-            let rpc = self.desk_rows();
-            let moved = match key {
-                Keycode::Up => {
-                    if self.selected % rpc > 0 {
-                        self.selected -= 1;
-                    }
-                    true
-                }
-                Keycode::Down => {
-                    if self.selected % rpc + 1 < rpc && self.selected + 1 < n {
-                        self.selected += 1;
-                    }
-                    true
-                }
-                Keycode::Left => {
-                    if self.selected + rpc < n {
-                        self.selected += rpc;
-                    } else if self.selected / rpc < (n - 1) / rpc {
-                        self.selected = n - 1;
-                    }
-                    true
-                }
-                Keycode::Right => {
-                    self.selected = self.selected.saturating_sub(rpc);
-                    true
-                }
-                _ => false,
+            // By where the icons stand: Up and Down stay in the column, Left and Right go to the
+            // nearest column that way (then the nearest row).
+            let dir = match key {
+                Keycode::Up => Some((0, -1)),
+                Keycode::Down => Some((0, 1)),
+                Keycode::Left => Some((1, 0)),
+                Keycode::Right => Some((-1, 0)),
+                _ => None,
             };
-            if moved {
+            if let Some((dc, dr)) = dir {
+                let table = self.desk_table();
+                let cur = table[self.selected.min(n - 1)];
+                let next = table
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, s)| {
+                        *i != self.selected
+                            && if dr != 0 { s.0 == cur.0 && (s.1 - cur.1) * dr > 0 } else { (s.0 - cur.0) * dc > 0 }
+                    })
+                    .min_by_key(|(_, s)| if dr != 0 { ((s.1 - cur.1).abs(), 0) } else { ((s.0 - cur.0).abs(), (s.1 - cur.1).abs()) })
+                    .map(|(i, _)| i);
+                self.marked.clear();
+                if let Some(i) = next {
+                    self.selected = i;
+                }
                 return HomeAction::None;
             }
         }
@@ -850,6 +1177,7 @@ impl Home {
                     Kind::Folder(f) => self.open_folder(f),
                     Kind::Recent => self.open_folder(RECENT),
                     Kind::Back => self.close_folder(),
+                    Kind::File | Kind::Dir => self.selected_path().map_or(HomeAction::None, HomeAction::OpenPath),
                 };
             }
             _ => return HomeAction::None,
@@ -873,7 +1201,7 @@ impl Home {
             View::Grid => (GRID_Y, grid::sh() - 2 - GRID_Y),
             View::List => (LIST_Y, grid::sh() - 2 - LIST_Y),
         };
-        Some(Rect::new(grid::scroll_x(), y, grid::SCROLL_W as u32, full as u32))
+        Some(Rect::new(grid::scroll_x(), y, grid::scroll_w() as u32, full as u32))
     }
 
     /// The shared scroll bar on `track`.
@@ -942,9 +1270,132 @@ impl Home {
     /// Select an entry (e.g. from a click) and scroll it into view.
     pub fn select(&mut self, idx: usize) {
         if idx < self.items.len() {
+            self.marked.clear();
             self.selected = idx;
             self.scroll_into_view();
         }
+    }
+
+    // ---- selecting several tiles (desk) ----
+
+    /// Whether tile `idx` is one of several marked together.
+    pub fn is_marked(&self, idx: usize) -> bool {
+        self.items.get(idx).map_or(false, |i| self.marked.contains(&item_id(i)))
+    }
+
+    /// How many tiles the next command acts on (1 unless several are marked).
+    pub fn marked_count(&self) -> usize {
+        self.marked.len().max(1)
+    }
+
+    /// The tiles a drag of tile `idx` carries: all the marked ones when it is marked, else just it.
+    fn group_of(&self, idx: usize) -> Vec<usize> {
+        if self.is_marked(idx) {
+            (0..self.items.len()).filter(|&i| self.is_marked(i)).collect()
+        } else {
+            vec![idx]
+        }
+    }
+
+    /// The folder tile of the desk folder under the pointer that a drag of tile `d.idx` would drop its
+    /// files and folders into (not one of the tiles being dragged).
+    fn file_drop_dir(&self, d: &Drag, x: i32, y: i32) -> Option<usize> {
+        if !self.desk_grid() {
+            return None;
+        }
+        let group = self.group_of(d.idx);
+        let target = self.hit(x, y).filter(|i| !group.contains(i) && self.items[*i].kind == Kind::Dir)?;
+        group.iter().any(|&i| matches!(self.items[i].kind, Kind::File | Kind::Dir)).then_some(target)
+    }
+
+    /// Make `idx` the selected tile but keep the others marked (a press on one of them starts a drag
+    /// of the whole group).
+    pub fn select_keep(&mut self, idx: usize) {
+        if idx < self.items.len() {
+            self.selected = idx;
+        }
+    }
+
+    /// A click with Cmd / Ctrl (`toggle`: add or take away this tile) or Shift (`extend`: everything
+    /// from the selected tile to this one) held, on a desk.
+    pub fn click_mod(&mut self, idx: usize, toggle: bool, extend: bool) {
+        let Some(item) = self.items.get(idx) else { return };
+        let id = item_id(item);
+        if extend {
+            let (a, b) = (self.selected.min(idx), self.selected.max(idx));
+            self.marked = self.items[a..=b].iter().map(item_id).collect();
+        } else if toggle {
+            if self.marked.is_empty() {
+                if let Some(cur) = self.items.get(self.selected) {
+                    self.marked.insert(item_id(cur));
+                }
+            }
+            if !self.marked.remove(&id) {
+                self.marked.insert(id);
+            }
+        }
+        self.selected = idx;
+    }
+
+    /// Back to the one tile `idx` (a plain click on a marked tile that was not dragged).
+    pub fn collapse_to(&mut self, idx: usize) {
+        self.marked.clear();
+        self.select_keep(idx);
+    }
+
+    /// Mark every tile on the desk.
+    pub fn select_all(&mut self) {
+        if self.desk_grid() {
+            self.marked = self.items.iter().map(item_id).collect();
+        }
+    }
+
+    pub fn clear_marks(&mut self) {
+        self.marked.clear();
+    }
+
+    /// A press on empty desk: a rubber band starts (adding to the marked tiles when `additive`).
+    /// False when this is not an empty desk.
+    pub fn band_press(&mut self, x: i32, y: i32, additive: bool) -> bool {
+        if !self.desk_grid() || self.hit(x, y).is_some() {
+            return false;
+        }
+        let base = if additive {
+            let mut b = self.marked.clone();
+            if b.is_empty() {
+                b.extend(self.items.get(self.selected).map(item_id));
+            }
+            b
+        } else {
+            HashSet::new()
+        };
+        self.band = Some(Band { start: (x, y), pos: (x, y), base, additive, moved: false });
+        true
+    }
+
+    /// The rubber band's rectangle while one is pulled.
+    pub fn band_rect(&self) -> Option<Rect> {
+        let b = self.band.as_ref().filter(|b| b.moved)?;
+        let (x0, y0, x1) = (b.start.0.min(b.pos.0), b.start.1.min(b.pos.1), b.start.0.max(b.pos.0));
+        let y1 = b.start.1.max(b.pos.1);
+        Some(Rect::new(x0, y0, (x1 - x0 + 1) as u32, (y1 - y0 + 1) as u32))
+    }
+
+    fn apply_band(&mut self) {
+        let Some(r) = self.band_rect() else { return };
+        let mut marked = self.band.as_ref().map(|b| b.base.clone()).unwrap_or_default();
+        for (i, item) in self.items.iter().enumerate() {
+            if let Some(t) = self.tile_rect(i) {
+                let apart = t.x() >= r.x() + r.width() as i32
+                    || r.x() >= t.x() + t.width() as i32
+                    || t.y() >= r.y() + r.height() as i32
+                    || r.y() >= t.y() + t.height() as i32;
+                if !apart {
+                    marked.insert(item_id(item));
+                }
+            }
+        }
+        self.marked = marked;
     }
 
     /// Screen rectangle of the selected entry (start/end of the zoom effect).
@@ -966,10 +1417,7 @@ impl Home {
 
     fn cell_origin(&self, idx: usize) -> Option<(i32, i32)> {
         if self.desk_grid() {
-            let rpc = self.desk_rows();
-            let (col, row) = ((idx / rpc) as i32, (idx % rpc) as i32);
-            let x = grid::sw() - 8 - (col + 1) * CELL_W + 4;
-            return (x >= 0).then_some((x, GRID_Y + 6 + row * CELL_H));
+            return Self::slot_origin(*self.desk_table().get(idx)?);
         }
         let (cols, vrows) = (self.cols(), self.vrows());
         let row = idx / cols;
@@ -985,7 +1433,7 @@ impl Home {
     }
 
     pub fn draw(&self, c: &mut Canvas, assets: &mut AssetStore, fs: &FontSystem, tm: &ThemeManager) {
-        let ink = tm.get_color("foreground");
+        let ink = tm.get_color("desk_ink");
         // The selected tile uses the palette's otherwise unused grey (tile_sel_bg), not the white.
         let sel_bg = tm.get_color("tile_sel_bg");
         // Selection does not invert anything: the plate changes, the icon and the name keep their colours.
@@ -995,18 +1443,22 @@ impl Home {
         // Backdrop: a faint dithered wash so the page has a ground, not a void.
         // (On a desk this wash is the desk itself.)
         let body = Rect::new(0, chrome::BAR_H, crate::chrome::screen_w(), crate::chrome::screen_h() - chrome::BAR_H as u32);
-        crate::dither::fill_two_tone(c, body, tm.get_color("home_bg"), tm.get_color("home_bg_alt"), crate::dither::Pattern::Quarter);
+        if tm.relief().is_some() {
+            ui::fill_rect(c, body, tm.get_color("desk_bg"));
+        } else {
+            crate::dither::fill_two_tone(c, body, tm.get_color("home_bg"), tm.get_color("home_bg_alt"), crate::dither::Pattern::Quarter);
+        }
         let tile_fill = tm.get_color("surface_sunken");
         let _faint = crate::launcher::widgets::secondary_ink(tm);
 
         // While dragging, the folder tile under the pointer is the drop target.
         let drop = self.drag.filter(|d| d.active).and_then(|d| match self.drop_target(d.pos.0, d.pos.1) {
             Some(_) => self.hit(d.pos.0, d.pos.1).filter(|i| *i != d.idx),
-            None => None,
+            None => self.file_drop_dir(&d, d.pos.0, d.pos.1),
         });
         for (idx, item) in self.items.iter().enumerate() {
             let Some((cx, cy)) = self.cell_origin(idx) else { continue };
-            let selected = idx == self.selected;
+            let selected = idx == self.selected || (!self.marked.is_empty() && self.marked.contains(&item_id(item)));
             if self.view == View::List {
                 // One plate per entry; inverted when selected.
                 let plate = Rect::new(cx, cy, (LIST_COL_W - 3) as u32, (LIST_ROW_H - 1) as u32);
@@ -1014,7 +1466,7 @@ impl Home {
                 let fg = if selected { paper_cream } else { ink };
                 let label_s = shown_name(item);
                 let label = label_s.as_str();
-                if item.kind == Kind::App {
+                if matches!(item.kind, Kind::App | Kind::File | Kind::Dir) {
                     let name = chrome::fit_display_text(fs, label, LIST_COL_W - 14);
                     fs.draw_display_text(c, cx + 5, cy, &name, fg);
                 } else {
@@ -1045,15 +1497,25 @@ impl Home {
                 ui::fill_rect(c, Rect::new(icon_rect.x() - 1, icon_rect.y() - 1, ICON + 2, ICON + 2), sel_bg);
             }
             match item.kind {
-                Kind::App => draw_icon(c, assets, item, icon_rect, icon_palette(tm)),
+                // The folder under a dragged tile opens.
+                Kind::Dir if drop == Some(idx) => {
+                    let _ = assets.blit_icon(c, assets.first_icon(&["icons/FolderOpen", "icons/Folder"]), icon_rect, icon_palette(tm));
+                }
+                Kind::App | Kind::File | Kind::Dir => draw_icon(c, assets, item, icon_rect, icon_palette(tm)),
                 // Folders (and Recent) show the drawn folder icon: four app icons shrunk to 12 px could
                 // not be read. Without the icon file, the old drawn folder card stays as a fallback.
                 Kind::Folder(_) | Kind::Recent => {
-                    if assets.size("icons/Folder").is_some() {
-                        let _ = assets.blit_icon(c, "icons/Folder", icon_rect, icon_palette(tm));
+                    let own = if item.kind == Kind::Recent { "icons/Recent" } else { "icons/AppFolder" };
+                    let key = if drop == Some(idx) { assets.first_icon(&["icons/FolderOpen", own, "icons/Folder"]) } else { assets.first_icon(&[own, "icons/Folder"]) };
+                    if assets.has_icon(key) {
+                        let _ = assets.blit_icon(c, key, icon_rect, icon_palette(tm));
                     } else {
                         draw_folder_icon(c, assets, icon_rect, &item.minis, ink, paper_cream, icon_palette(tm));
                     }
+                }
+                // The drawn arrow is black: on a dark theme the plain one, in the theme's ink, is easier to see.
+                Kind::Back if assets.shows_colour("icons/Back") && dark_on_light(tm) => {
+                    let _ = assets.blit_icon(c, "icons/Back", icon_rect, icon_palette(tm));
                 }
                 Kind::Back => draw_back_icon(c, icon_rect, ink),
             }
@@ -1078,6 +1540,30 @@ impl Home {
             self.scrollbar(track).draw(c, tm, self.sb_drag.then_some(SbPart::Thumb));
         }
 
+        // On a desk the slot the icon would settle in shows as a frame.
+        if let Some(d) = self.drag.filter(|d| d.active) {
+            if self.desk_grid() && self.drop_target(d.pos.0, d.pos.1).is_none() && self.file_drop_dir(&d, d.pos.0, d.pos.1).is_none() {
+                for (_, slot) in self.group_targets(&d, d.pos.0, d.pos.1) {
+                    if let Some((x, y)) = Self::slot_origin(slot) {
+                        ui::draw_rect(c, Rect::new(x, y, (CELL_W - 4) as u32, TILE_H as u32), ink);
+                    }
+                }
+            }
+        }
+
+        // The tiles carried along with the dragged one follow it at the same distance.
+        if let Some(d) = self.drag.filter(|d| d.active) {
+            for i in self.group_of(d.idx).into_iter().filter(|&i| i != d.idx) {
+                if let (Some(item), Some((cx, cy))) = (self.items.get(i), self.cell_origin(i)) {
+                    let r = Rect::new(cx + (CELL_W - 4 - ICON as i32) / 2 + d.pos.0 - d.start.0, cy + 1 + d.pos.1 - d.start.1, ICON, ICON);
+                    crate::dither::fill(c, Rect::new(r.x() + 3, r.y() + 3, ICON, ICON), tm.get_color("widget_shadow"), crate::dither::Pattern::Half);
+                    ui::fill_rect(c, r, tile_fill);
+                    ui::draw_rect(c, r, ink);
+                    draw_icon(c, assets, item, r, icon_palette(tm));
+                }
+            }
+        }
+
         // The dragged tile follows the pointer with a dither shadow.
         if let Some(d) = self.drag.filter(|d| d.active) {
             if let Some(item) = self.items.get(d.idx) {
@@ -1087,6 +1573,27 @@ impl Home {
                 ui::draw_rect(c, r, ink);
                 draw_icon(c, assets, item, r, icon_palette(tm));
             }
+        }
+
+        // The rubber band: a frame of 50% dither, nothing inside.
+        if let Some(r) = self.band_rect() {
+            dither_frame(c, r, ink);
+        }
+    }
+}
+
+/// A 1 px frame in a 50% dither (every other dot) round `r`.
+fn dither_frame(c: &mut Canvas, r: Rect, color: Color) {
+    use crate::dither::{fill, Pattern};
+    let (w, h) = (r.width(), r.height());
+    fill(c, Rect::new(r.x(), r.y(), w, 1), color, Pattern::Half);
+    if h > 1 {
+        fill(c, Rect::new(r.x(), r.y() + h as i32 - 1, w, 1), color, Pattern::Half);
+    }
+    if h > 2 {
+        fill(c, Rect::new(r.x(), r.y() + 1, 1, h - 2), color, Pattern::Half);
+        if w > 1 {
+            fill(c, Rect::new(r.x() + w as i32 - 1, r.y() + 1, 1, h - 2), color, Pattern::Half);
         }
     }
 }
@@ -1099,7 +1606,39 @@ fn item_id(i: &Item) -> String {
         Kind::Folder(_) => folder_id(&i.name),
         Kind::Recent => "\0recent".into(),
         Kind::Back => "\0back".into(),
+        Kind::File | Kind::Dir => i.key(),
     }
+}
+
+/// What lies in the desk folder `dir`, as tiles: folders first, then files, each by name without
+/// regard to case. Hidden entries (a leading dot) stay out, and so does anything past `max`.
+pub fn desk_items(dir: &std::path::Path, max: usize) -> Vec<Item> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut v: Vec<(bool, String, PathBuf)> = rd
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                return None;
+            }
+            let path = e.path();
+            // Follow links: a link to a folder is a folder.
+            Some((path.is_dir(), name, path))
+        })
+        .collect();
+    v.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())).then_with(|| a.1.cmp(&b.1)));
+    v.truncate(max);
+    let own = user_folders();
+    v.into_iter()
+        .map(|(is_dir, name, path)| Item {
+            name,
+            icon: if is_dir { dir_icon(&path, &own) } else { "icons/File" }.to_string(),
+            target: Target::Path(path),
+            icon_selected: None,
+            kind: if is_dir { Kind::Dir } else { Kind::File },
+            minis: Vec::new(),
+        })
+        .collect()
 }
 
 fn folder_id(name: &str) -> String {
@@ -1155,14 +1694,65 @@ fn draw_triangle(c: &mut Canvas, x: i32, y: i32, right: bool, col: Color) {
 }
 
 /// Small folder glyph for list rows (9 x 8).
-fn draw_folder_glyph(c: &mut Canvas, x: i32, y: i32, col: Color) {
+pub(crate) fn draw_folder_glyph(c: &mut Canvas, x: i32, y: i32, col: Color) {
     ui::fill_rect(c, Rect::new(x, y, 4, 2), col);
     ui::fill_rect(c, Rect::new(x, y + 2, 10, 7), col);
 }
 
 /// Draw an app icon in the given three-tone palette (the old `_selected` variants are not used).
 fn draw_icon(c: &mut Canvas, assets: &mut AssetStore, item: &Item, rect: Rect, palette: IconPalette) {
-    let _ = assets.blit_icon(c, &item.icon, rect, palette);
+    if item.kind == Kind::File {
+        return crate::launcher::docicon::draw(c, assets, &item.name, rect, palette);
+    }
+    let key = match item.kind {
+        Kind::Dir => assets.first_icon(&[item.icon.as_str(), "icons/Folder"]),
+        _ => assets.first_icon(&[item.icon.as_str(), "icons/NoIcon"]),
+    };
+    let _ = assets.blit_icon(c, key, rect, palette);
+}
+
+/// A file or folder as a tile of a folder window: the desk's icon and name, `w` px wide at (x, y).
+/// `dir` is a folder's icon key, None for a file. Drawn on `page`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_file_tile(c: &mut Canvas, assets: &mut AssetStore, fs: &FontSystem, tm: &ThemeManager, name: &str, dir: Option<&str>, (x, y, w): (i32, i32, i32), selected: bool, ink: Color) {
+    let r = Rect::new(x + (w - ICON as i32) / 2, y + 1, ICON, ICON);
+    if selected {
+        ui::fill_rect(c, Rect::new(r.x() - 1, r.y() - 1, ICON + 2, ICON + 2), tm.get_color("tile_sel_bg"));
+    }
+    match dir {
+        Some(k) => {
+            let _ = assets.blit_icon(c, assets.first_icon(&[k, "icons/Folder"]), r, icon_palette(tm));
+        }
+        None => crate::launcher::docicon::draw(c, assets, name, r, icon_palette(tm)),
+    }
+    let label = chrome::fit_display_text(fs, name, w);
+    fs.draw_display_text(c, x + (w - fs.measure_display_text(&label)) / 2, y + ICON as i32 + 1, &label, ink);
+}
+
+/// The theme writes dark ink on a lighter ground.
+fn dark_on_light(tm: &ThemeManager) -> bool {
+    let lum = |c: Color| c.r as u32 * 299 + c.g as u32 * 587 + c.b as u32 * 114;
+    lum(tm.get_color("foreground")) < lum(tm.get_color("home_bg"))
+}
+
+/// The icon of the folder at `path`: the user's own folders (also through a link to one) have theirs.
+pub(crate) fn dir_icon(path: &std::path::Path, own: &[(PathBuf, &'static str)]) -> &'static str {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    own.iter().find(|(p, _)| *p == real).map_or("icons/Folder", |(_, k)| k)
+}
+
+pub(crate) fn user_folders() -> Vec<(PathBuf, &'static str)> {
+    use crate::launcher::fileops::{user_dir, UserDir};
+    [
+        (UserDir::Desktop, "icons/Desktop"),
+        (UserDir::Documents, "icons/Documents"),
+        (UserDir::Pictures, "icons/Pictures"),
+        (UserDir::Music, "icons/MusicFolder"),
+        (UserDir::Downloads, "icons/Downloads"),
+    ]
+    .into_iter()
+    .filter_map(|(d, k)| std::fs::canonicalize(user_dir(d)).ok().map(|p| (p, k)))
+    .collect()
 }
 
 /// Icon colours on the plain background: ink / muted / `icon_white`.
@@ -1374,11 +1964,11 @@ mod tests {
         assert!(h.sb_track().is_some() && home(4).sb_track().is_none());
         let max = h.rows() - h.vrows();
         // Track below the thumb: a page down (never past the end); the selection comes along.
-        assert!(h.sb_press(track.x() + 1, track.y() + track.height() as i32 - 6));
+        assert!(h.sb_press(track.x() + 1, track.y() + track.height() as i32 - 20));
         assert_eq!(h.scroll_row, h.vrows().min(max));
         assert!(h.selected / h.cols() >= h.scroll_row);
         // A press next to the bar (a little wider than drawn) counts, one far left does not.
-        assert!(h.sb_press(track.x() - 3, track.y() + 5));
+        assert!(h.sb_press(track.x() - 3, track.y() + 20));
         assert_eq!(h.scroll_row, 0);
         assert!(!h.sb_press(track.x() - 30, track.y() + 1));
         // The arrow boxes step one row.
@@ -1562,12 +2152,12 @@ mod tests {
         let mut h = with_folders(20);
         assert_eq!(h.items.len(), 2 + 18);
         let r = h.tile_rect(1).unwrap();
-        assert_eq!((r.x(), r.y()), (4 + 76, 18), "second tile of the first row");
+        assert_eq!((r.x(), r.y()), (76, 18), "second tile of the first row");
         assert_eq!(h.hit(r.x() + 5, r.y() + 5), Some(1));
         h.toggle_view();
-        assert_eq!(h.hit(5 + 155 + 5, 25), Some(1), "list: second column");
+        assert_eq!(h.hit(152 + 5, 25), Some(1), "list: second column");
         let r = h.tile_rect(1).unwrap();
-        assert_eq!((r.x(), r.y(), r.width(), r.height()), (160, 18, 152, 14));
+        assert_eq!((r.x(), r.y(), r.width(), r.height()), (152, 18, 149, 14));
         h.select(0);
         assert!(matches!(h.handle_key(Keycode::Return), HomeAction::Zoom { .. }));
         assert_eq!(names(&h), ["..", "CApp2", "AApp0"], "the list shows the folder's rows after a Back row");
@@ -1757,5 +2347,353 @@ mod tests {
         assert_eq!(on_app[0], "hf_open");
         assert!(on_app.contains(&"hf_new") && on_app.contains(&"hf_auto"));
         assert!(!on_app.contains(&"hf_out"), "an app at the top level is not in a folder");
+    }
+    fn desk_dir_with(files: &[&str], dirs: &[&str]) -> PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let d = std::env::temp_dir().join(format!("harbour-desk-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for f in files {
+            std::fs::write(d.join(f), "x").unwrap();
+        }
+        for f in dirs {
+            std::fs::create_dir_all(d.join(f)).unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn the_users_own_folders_wear_their_own_icons() {
+        let d = std::env::temp_dir().join(format!("hb_dir_icon_{}", std::process::id()));
+        for n in ["Documents", "Other"] {
+            std::fs::create_dir_all(d.join(n)).unwrap();
+        }
+        let own = vec![(std::fs::canonicalize(d.join("Documents")).unwrap(), "icons/Documents")];
+        assert_eq!(dir_icon(&d.join("Documents"), &own), "icons/Documents");
+        assert_eq!(dir_icon(&d.join("Other"), &own), "icons/Folder");
+        assert_eq!(dir_icon(&d.join("gone"), &own), "icons/Folder");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(d.join("Documents"), d.join("link")).unwrap();
+            assert_eq!(dir_icon(&d.join("link"), &own), "icons/Documents", "a link to one looks like it");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn desk_items_are_folders_then_files_by_name_without_hidden() {
+        let d = desk_dir_with(&["b.txt", "A.txt", ".hidden", "c.png"], &["zeta", "Alpha"]);
+        let v = desk_items(&d, 100);
+        let names: Vec<&str> = v.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["Alpha", "zeta", "A.txt", "b.txt", "c.png"]);
+        assert_eq!(v[0].kind, Kind::Dir);
+        assert_eq!(v[2].kind, Kind::File);
+        assert_eq!(v[2].target, Target::Path(d.join("A.txt")));
+        assert_eq!(desk_items(&d, 3).len(), 3, "capped");
+        assert!(desk_items(&d.join("missing"), 10).is_empty(), "a missing folder is an empty desk");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn desk_shows_files_after_the_apps_and_opens_them() {
+        let d = desk_dir_with(&["note.txt"], &["Stuff"]);
+        let mut h = home(3);
+        h.set_desk_files(desk_items(&d, 10));
+        assert_eq!(h.items.len(), 3, "no files off the desk");
+        h.set_desk(true);
+        h.set_desk_files(desk_items(&d, 10));
+        assert_eq!(h.items.len(), 5, "three apps, a folder and a file");
+        h.selected = 3;
+        assert_eq!(h.handle_key(Keycode::Return), HomeAction::OpenPath(d.join("Stuff")));
+        h.selected = 4;
+        assert_eq!(h.handle_key(Keycode::Return), HomeAction::OpenPath(d.join("note.txt")));
+        assert_eq!(h.selected_path(), Some(d.join("note.txt")));
+        h.selected = 0;
+        assert_eq!(h.selected_path(), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_desk_file_is_opened_or_trashed_and_never_filed_in_a_folder() {
+        let d = desk_dir_with(&["note.txt"], &[]);
+        let mut h = home(2);
+        h.set_desk(true);
+        h.set_desk_files(desk_items(&d, 10));
+        h.selected = 2;
+        let ids: Vec<&str> = h.context_entries(true).into_iter().map(|(i, _)| i).collect();
+        assert_eq!(ids, ["hf_open", "hf_trash"]);
+        h.press(2, 5, 5);
+        assert!(h.drag.is_some(), "a desk file can be dragged to another place");
+        h.drag_move(100, 100);
+        assert_eq!(h.drop_target(100, 100), None, "but never filed in a Home folder");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A desk of 800 x 480 with `n` apps; icons stand in columns of 8 from the right edge.
+    fn desk_home(n: usize) -> Home {
+        let mut h = home(n);
+        h.set_desk(true);
+        h
+    }
+
+    fn on_desk<T>(f: impl FnOnce() -> T) -> T {
+        grid::with_surface((800, 480), f)
+    }
+
+    #[test]
+    fn icons_fill_the_columns_from_the_right_edge_until_the_user_moves_one() {
+        on_desk(|| {
+            let h = desk_home(10);
+            let rows = h.desk_rows() as i32;
+            assert!(rows >= 5);
+            let t = h.desk_table();
+            assert_eq!(t[0], (0, 0));
+            assert_eq!(t[1], (0, 1));
+            assert_eq!(t[rows as usize], (1, 0), "the next column starts at the top");
+            assert_eq!(h.desk_icons_w(), 2 * CELL_W + 8);
+        });
+    }
+
+    #[test]
+    fn a_dropped_icon_stays_where_it_is_put_and_the_others_close_the_gap() {
+        on_desk(|| {
+            let mut h = desk_home(4);
+            // Item 0 goes to column 3, row 2 (the slot's tile origin + a bit).
+            let (x, y) = Home::slot_origin((3, 2)).unwrap();
+            h.press(0, 10, 10);
+            assert!(h.drag_move(x + 10, y + 10));
+            assert_eq!(h.release(x + 10, y + 10), DragEnd::Moved);
+            let t = h.desk_table();
+            assert_eq!(t[0], (3, 2));
+            assert_eq!(t[1], (0, 0), "the rest fill from the first free slot");
+            assert_eq!(t[2], (0, 1));
+            assert_eq!(h.desk_icons_w(), 4 * CELL_W + 8, "windows open left of the last column in use");
+        });
+    }
+
+    #[test]
+    fn dropping_on_a_taken_slot_settles_in_the_nearest_free_one() {
+        on_desk(|| {
+            let mut h = desk_home(4);
+            let (x, y) = Home::slot_origin((0, 1)).unwrap(); // item 1 stands there
+            h.press(3, 10, 10);
+            h.drag_move(x + 10, y + 10);
+            assert_eq!(h.release(x + 10, y + 10), DragEnd::Moved);
+            let t = h.desk_table();
+            assert_ne!(t[3], t[1]);
+            assert_eq!(t.iter().collect::<HashSet<_>>().len(), 4, "no two icons share a slot");
+            assert_eq!(h.free_slot_near(3, (0, 1)), t[3]);
+        });
+    }
+
+    #[test]
+    fn a_drop_on_its_own_slot_changes_nothing_and_clean_up_puts_everything_back() {
+        on_desk(|| {
+            let mut h = desk_home(3);
+            let (x, y) = Home::slot_origin((0, 0)).unwrap();
+            h.press(0, x + 5, y + 5);
+            h.drag_move(x + 20, y + 20);
+            assert_eq!(h.release(x + 20, y + 20), DragEnd::Cancelled);
+            let (x, y) = Home::slot_origin((2, 3)).unwrap();
+            h.press(0, 5, 5);
+            h.drag_move(x + 5, y + 5);
+            h.release(x + 5, y + 5);
+            assert_eq!(h.desk_table()[0], (2, 3));
+            h.clean_up();
+            assert_eq!(h.desk_table()[0], (0, 0));
+            assert!(h.context_entries(false).iter().any(|(id, _)| *id == "hf_cleanup"));
+        });
+    }
+
+    #[test]
+    fn the_layout_is_saved_and_comes_back() {
+        on_desk(|| {
+            let dir = desk_dir_with(&[], &[]);
+            let path = dir.join("desk_layout.json");
+            let mut h = desk_home(3);
+            h.set_desk_layout_path(path.clone());
+            let (x, y) = Home::slot_origin((4, 1)).unwrap();
+            h.press(1, 5, 5);
+            h.drag_move(x + 5, y + 5);
+            h.release(x + 5, y + 5);
+            let mut again = desk_home(3);
+            again.set_desk_layout_path(path);
+            again.set_desk(true);
+            assert_eq!(again.desk_table()[1], (4, 1));
+            assert_eq!(again.desk_table()[0], (0, 0));
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn arrow_keys_follow_where_the_icons_stand() {
+        on_desk(|| {
+            let mut h = desk_home(3);
+            let (x, y) = Home::slot_origin((3, 0)).unwrap();
+            h.press(2, 5, 5);
+            h.drag_move(x + 5, y + 5);
+            h.release(x + 5, y + 5);
+            h.selected = 0; // (0, 0)
+            h.handle_key(Keycode::Down);
+            assert_eq!(h.selected, 1, "down the same column");
+            h.handle_key(Keycode::Down);
+            assert_eq!(h.selected, 1, "nothing below");
+            h.handle_key(Keycode::Left);
+            assert_eq!(h.selected, 2, "the nearest column to the left, even though it is the last item");
+            h.handle_key(Keycode::Right);
+            assert_eq!(h.selected, 0, "back to the nearest column to the right, in the same row first");
+        });
+    }
+
+    fn tile_center(h: &Home, idx: usize) -> (i32, i32) {
+        let r = h.tile_rect(idx).unwrap();
+        (r.x() + 10, r.y() + 10)
+    }
+
+    #[test]
+    fn cmd_click_toggles_and_shift_click_takes_a_range() {
+        on_desk(|| {
+            let mut h = desk_home(6);
+            h.selected = 1;
+            h.click_mod(3, true, false);
+            assert_eq!(h.marked_count(), 2, "the selected tile and the clicked one");
+            assert!(h.is_marked(1) && h.is_marked(3));
+            h.click_mod(1, true, false);
+            assert!(!h.is_marked(1) && h.is_marked(3), "a second click takes it away again");
+            h.select(2);
+            h.click_mod(4, false, true);
+            assert_eq!((2..=4).filter(|&i| h.is_marked(i)).count(), 3, "shift: everything from 2 to 4");
+            assert!(!h.is_marked(0) && !h.is_marked(5));
+            h.handle_key(Keycode::Escape);
+            assert_eq!(h.marked_count(), 1, "Esc lets go");
+            h.select_all();
+            assert_eq!(h.marked_count(), 6);
+            h.handle_key(Keycode::Down);
+            assert_eq!(h.marked_count(), 1, "an arrow key goes back to one tile");
+        });
+    }
+
+    #[test]
+    fn a_rubber_band_marks_what_it_touches_and_a_click_on_empty_desk_lets_go() {
+        on_desk(|| {
+            let mut h = desk_home(8);
+            let (a, b) = (tile_center(&h, 0), tile_center(&h, 2));
+            // From empty desk left of the icons to the third tile of the first column.
+            assert!(h.band_press(a.0 - 100, a.1 - 8, false));
+            h.drag_move(b.0, b.1);
+            assert_eq!((0..8).filter(|&i| h.is_marked(i)).collect::<Vec<_>>(), [0, 1, 2]);
+            assert!(h.band_rect().is_some());
+            h.release(b.0, b.1);
+            assert!(h.band_rect().is_none());
+            assert_eq!(h.marked_count(), 3);
+            // Adding a band keeps what was marked.
+            let c = tile_center(&h, 4);
+            assert!(h.band_press(c.0 - 100, c.1 + 30, true));
+            h.drag_move(c.0, c.1 + 4);
+            assert!(h.is_marked(4) && h.is_marked(0), "the new tile joins the old ones");
+            h.release(c.0, c.1);
+            // A plain click on empty desk lets go of all.
+            assert!(h.band_press(a.0 - 100, a.1 + 200, false));
+            h.release(a.0 - 100, a.1 + 200);
+            assert_eq!(h.marked_count(), 1);
+            assert!(!h.band_press(a.0, a.1, false), "a press on a tile is not a band");
+        });
+    }
+
+    #[test]
+    fn marked_tiles_move_together_by_the_same_number_of_slots() {
+        on_desk(|| {
+            let mut h = desk_home(5);
+            h.click_mod(1, true, false); // 0 (selected) and 1 marked
+            assert_eq!(h.marked_count(), 2);
+            let (x, y) = tile_center(&h, 1);
+            h.press(1, x, y);
+            // Drag 3 columns left and 2 rows down.
+            let to = Home::slot_origin((3, 3)).unwrap();
+            assert!(h.drag_move(to.0 + 10, to.1 + 10));
+            assert_eq!(h.release(to.0 + 10, to.1 + 10), DragEnd::Moved);
+            let t = h.desk_table();
+            assert_eq!(t[1], (3, 3), "the dragged tile lands under the pointer");
+            assert_eq!(t[0], (3, 2), "the other keeps its place relative to it");
+            assert_eq!(t.iter().collect::<HashSet<_>>().len(), 5);
+        });
+    }
+
+    #[test]
+    fn a_plain_click_on_a_marked_tile_leaves_just_it_and_a_drag_does_not() {
+        on_desk(|| {
+            let mut h = desk_home(4);
+            h.select_all();
+            let (x, y) = tile_center(&h, 2);
+            h.press(2, x, y);
+            assert_eq!(h.release(x, y), DragEnd::NotDragging);
+            assert_eq!(h.marked_count(), 1);
+            assert_eq!(h.selected, 2);
+        });
+    }
+
+    #[test]
+    fn marked_apps_dropped_on_a_folder_all_go_in_and_files_are_trashed_together() {
+        on_desk(|| {
+            let mut h = desk_home(4);
+            h.create_folder("Box");
+            let f = h.items.iter().position(|i| matches!(i.kind, Kind::Folder(_))).unwrap();
+            let apps: Vec<usize> = (0..h.items.len()).filter(|&i| h.items[i].kind == Kind::App).collect();
+            h.select(apps[0]);
+            h.click_mod(apps[1], true, false);
+            let (x, y) = tile_center(&h, apps[0]);
+            h.press(apps[0], x, y);
+            let (fx, fy) = tile_center(&h, f);
+            assert!(h.drag_move(fx, fy));
+            assert_eq!(h.release(fx, fy), DragEnd::Moved);
+            assert_eq!(h.folders.list[0].items.len(), 2, "both marked apps are in the folder");
+        });
+        let d = desk_dir_with(&["a.txt", "b.txt", "c.txt"], &[]);
+        on_desk(|| {
+            let mut h = desk_home(2);
+            h.set_desk_files(desk_items(&d, 10));
+            h.select(2);
+            h.click_mod(4, true, false);
+            assert_eq!(h.selected_paths(), vec![d.join("a.txt"), d.join("c.txt")]);
+            assert_eq!(h.selected_paths().len(), 2);
+            let ids: Vec<&str> = h.context_entries(true).into_iter().map(|(i, _)| i).collect();
+            assert_eq!(ids, ["hf_trash"]);
+        });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn files_dropped_on_a_desk_folder_are_handed_over_to_move_into_it() {
+        let d = desk_dir_with(&["a.txt", "b.txt"], &["Box"]);
+        on_desk(|| {
+            let mut h = desk_home(2);
+            h.set_desk_files(desk_items(&d, 10)); // 2 apps, Box, a.txt, b.txt
+            assert_eq!(h.items[2].name, "Box");
+            // One file onto the folder tile.
+            let (fx, fy) = tile_center(&h, 3);
+            h.press(3, fx, fy);
+            let (bx, by) = tile_center(&h, 2);
+            assert!(h.drag_move(bx, by));
+            assert_eq!(h.release(bx, by), DragEnd::FilesInto { dir: d.join("Box"), files: vec![d.join("a.txt")] });
+            // Two marked files together.
+            h.select(3);
+            h.click_mod(4, true, false);
+            h.press(3, fx, fy);
+            h.drag_move(bx, by);
+            assert_eq!(h.release(bx, by), DragEnd::FilesInto { dir: d.join("Box"), files: vec![d.join("a.txt"), d.join("b.txt")] });
+            assert_eq!(h.marked_count(), 1);
+            // The folder dropped on itself is not a drop into a folder.
+            h.select(2);
+            h.press(2, bx, by);
+            h.drag_move(bx + 20, by + 2);
+            assert!(!matches!(h.release(bx + 20, by + 2), DragEnd::FilesInto { .. }));
+            // An app dropped on the folder just stays on the desk.
+            let (ax, ay) = tile_center(&h, 0);
+            h.press(0, ax, ay);
+            h.drag_move(bx, by);
+            assert!(!matches!(h.release(bx, by), DragEnd::FilesInto { .. }));
+        });
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

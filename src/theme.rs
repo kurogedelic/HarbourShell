@@ -87,6 +87,15 @@ impl Theme {
     }
 }
 
+/// See [`ThemeManager::relief`].
+#[derive(Clone, Copy)]
+pub struct Relief {
+    pub light: Color,
+    pub dark: Color,
+    /// The scroll bar's thumb.
+    pub thumb: Color,
+}
+
 pub struct ThemeManager {
     pub theme: Theme,
 }
@@ -94,6 +103,16 @@ pub struct ThemeManager {
 impl ThemeManager {
     pub fn new(theme: Theme) -> Self {
         ThemeManager { theme }
+    }
+
+    /// The raised (Platinum) look, on themes that have it: bevel colours for windows, buttons, menus
+    /// and scroll bars. None = flat, as on the five-tone themes.
+    pub fn relief(&self) -> Option<Relief> {
+        self.theme.colors.extra.contains_key("bevel_light").then(|| Relief {
+            light: self.get_color("bevel_light"),
+            dark: self.get_color("bevel_dark"),
+            thumb: self.get_color("thumb"),
+        })
     }
 
     /// 色キー名から Color を取得する。未知のキーは白を返す。
@@ -114,6 +133,15 @@ impl ThemeManager {
             "icon_white" => Some("select_bg"),
             "tile_sel_bg" => Some("select_bg"),
             "tile_sel_fg" => Some("select_fg"),
+            // The desk behind the icons and the names on it, the page of a file list, the title bar
+            // of a window behind.
+            "desk_bg" => Some("home_bg"),
+            "list_bg" => Some("widget_face_active"),
+            "desk_ink" => Some("foreground"),
+            "title_idle" => Some("topbar_bg"),
+            "bevel_light" => Some("widget_highlight"),
+            "bevel_dark" => Some("line"),
+            "thumb" => Some("widget_face_active"),
             _ => None,
         };
         if let Some(hex) = colors.extra.get(color_key) {
@@ -261,7 +289,7 @@ mod launcher_theme_tests {
 
     #[test]
     fn every_launcher_theme_defines_readable_sub_colours() {
-        for name in ["black", "paper", "mobile", "terminal", "black-invert", "paper-invert", "mobile-invert", "terminal-invert"] {
+        for name in ["black", "paper", "mobile", "terminal", "black-invert", "paper-invert", "mobile-invert", "terminal-invert", "multicolor"] {
             let path = format!("{}/assets/themes/theme-{name}.yaml", env!("CARGO_MANIFEST_DIR"));
             let tm = ThemeManager::new(Theme::load_from_yaml(&path).unwrap());
             for key in ["home_bg", "home_bg_alt", "surface_alt", "surface_sunken", "line", "text_faint", "accent_soft", "icon_white"] {

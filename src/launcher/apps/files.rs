@@ -1,8 +1,13 @@
 //! Files: a browser of the real filesystem, starting at `$HOME`, with the usual file operations.
 //!
-//! Enter / Right opens a folder, or a file in the app for its type (txt/md/log -> Text Editor,
+//! A folder shows as icons (the desk's own, arrows move in all four directions) or as a list with
+//! dates and sizes; the View menu or Ctrl+1 / Ctrl+2 switches, and the choice is kept. The window's
+//! title is the folder; the row along the bottom has a button for the folder above, the path and the count.
+//! What changes in the folder shows by itself within a second or so.
+//!
+//! Enter (in the list also Right) opens a folder, or a file in the app for its type (txt/md/log -> Text Editor,
 //! png/jpg/bmp/gif -> Images, csv -> Sheet, wav/mp3/ogg... -> Music; anything else says why not).
-//! Backspace / Left goes up, Esc closes a dialog. The menu (Alt, or right click) has Open With,
+//! Backspace (in the list also Left) goes up, Esc closes a dialog. The menu (Alt, or right click) has Open With,
 //! New Folder, Rename, Copy, Cut, Paste, Delete, Info and Go to Trash; shortcuts: Ctrl+C / X / V copy, cut,
 //! paste, Ctrl+N new folder, Ctrl+I info, F2 rename, Delete key delete. Delete moves to the Trash
 //! (`~/.local/share/Trash`) after a confirmation whose default is Cancel; only things already in the
@@ -12,7 +17,9 @@
 //! Hidden files are off by default (menu). Mouse: click selects, double click opens, wheel
 //! scrolls, the scroll bar works.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::keys::{Keycode, Mod};
 use crate::gfx::Rect;
@@ -24,6 +31,7 @@ use crate::grid;
 use crate::launcher::app::{AppAction, Ctx, LauncherApp};
 use crate::launcher::dialogs::{Dialog, DialogKind, DialogOut, ListPicker};
 use crate::launcher::fileops;
+use crate::launcher::home;
 use crate::launcher::widgets;
 use crate::launcher::widgets::{contains, MenuItem, PointerEvent, SbPart, ScrollBar};
 use crate::platform::keys::arrow_alias;
@@ -34,9 +42,45 @@ pub struct Entry {
     pub name: String,
     pub is_dir: bool,
     pub size: u64,
-    /// The synthetic ".." row.
+    /// The synthetic ".." row (list view only).
     pub parent: bool,
+    pub modified: Option<SystemTime>,
+    /// A folder's icon.
+    pub icon: &'static str,
 }
+
+impl Entry {
+    fn up() -> Entry {
+        Entry { name: "..".into(), is_dir: true, size: 0, parent: true, modified: None, icon: "icons/Folder" }
+    }
+}
+
+/// How a folder is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Icons,
+    List,
+}
+
+/// The view last chosen, kept in one small file for every window and the next start.
+fn view_file() -> PathBuf {
+    std::env::var_os("HARBOUR_DATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share/harbour")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("files-view")
+}
+
+fn load_view(p: &Path) -> View {
+    match std::fs::read_to_string(p) {
+        Ok(t) if t.trim() == "list" => View::List,
+        _ => View::Icons,
+    }
+}
+
+/// Icon view: the widest cell (the desk's), and the narrowest (four in a row on the Cardputer Zero).
+const CELL_W: i32 = 76;
+const CELL_MIN: i32 = 72;
 
 /// What a dialog is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,7 +88,7 @@ enum Ask {
     NewFolder,
     Rename(PathBuf),
     /// Move to the Trash (`false`) or delete for good (`true`, for things already in the Trash).
-    Delete(PathBuf, bool),
+    Delete(Vec<PathBuf>, bool),
     OpenWith(PathBuf),
     EmptyTrash,
 }
@@ -74,10 +118,42 @@ fn info_rows(info: &fileops::ItemInfo) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// Items held with the mouse.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    idx: usize,
+    start: (i32, i32),
+    pos: (i32, i32),
+    /// Moved far enough to be a drag.
+    active: bool,
+    /// The pointer is outside the window.
+    outside: bool,
+}
+
+/// A rectangle being pulled over the files. y is counted from the top of the whole list, so it
+/// stays put when the list scrolls.
+#[derive(Clone, Debug)]
+struct Band {
+    start: (i32, i32),
+    pos: (i32, i32),
+    /// What was selected before, kept when Ctrl or Shift was held.
+    base: BTreeSet<String>,
+    moved: bool,
+}
+
 pub struct Files {
+    /// The names selected. None: just the cursor's row.
+    marked: Option<BTreeSet<String>>,
+    /// Where a Shift selection started.
+    anchor: usize,
+    held: Option<Held>,
+    band: Option<Band>,
+    /// Files from another window are over this point.
+    over: Option<(i32, i32)>,
+    mods: (bool, bool),
     modal: Option<Dialog<Ask>>,
-    /// Copy (`false`) or cut (`true`) of this path, waiting for Paste.
-    clip: Option<(PathBuf, bool)>,
+    /// Copy (`false`) or cut (`true`) of these paths, waiting for Paste.
+    clip: Option<(Vec<PathBuf>, bool)>,
     trash: Option<PathBuf>,
     dir: PathBuf,
     entries: Vec<Entry>,
@@ -88,11 +164,17 @@ pub struct Files {
     hover: Option<usize>,
     sb_drag: bool,
     info: Option<InfoCard>,
+    view: View,
+    /// Where the view is remembered (None: it is not).
+    view_file: Option<PathBuf>,
+    /// The folder's modification time when it was read, and when that was last looked at.
+    stamp: Option<SystemTime>,
+    looked: Instant,
 }
 
 pub fn make() -> Box<dyn LauncherApp> {
     let home = std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(|| PathBuf::from("/"));
-    Box::new(Files::new(home))
+    Box::new(Files::at(home))
 }
 
 /// 1234 -> "1.2 KB". Whole bytes below 1 KB, one decimal below 10, then none.
@@ -124,8 +206,9 @@ pub fn sort_entries(v: &mut [Entry]) {
     });
 }
 
-fn read_dir(dir: &Path, hidden: bool) -> Result<Vec<Entry>, String> {
+fn read_dir(dir: &Path, hidden: bool, up: bool) -> Result<Vec<Entry>, String> {
     let rd = std::fs::read_dir(dir).map_err(|e| e.kind().to_string())?;
+    let own = home::user_folders();
     let mut v: Vec<Entry> = rd
         .flatten()
         .filter_map(|e| {
@@ -134,38 +217,132 @@ fn read_dir(dir: &Path, hidden: bool) -> Result<Vec<Entry>, String> {
                 return None;
             }
             let md = std::fs::metadata(e.path()).or_else(|_| e.metadata()).ok()?;
-            Some(Entry { name, is_dir: md.is_dir(), size: md.len(), parent: false })
+            let icon = if md.is_dir() { home::dir_icon(&e.path(), &own) } else { "icons/File" };
+            Some(Entry { name, is_dir: md.is_dir(), size: md.len(), parent: false, modified: md.modified().ok(), icon })
         })
         .collect();
-    if dir.parent().is_some() {
-        v.push(Entry { name: "..".into(), is_dir: true, size: 0, parent: true });
+    if up && dir.parent().is_some() {
+        v.push(Entry::up());
     }
     sort_entries(&mut v);
     Ok(v)
 }
 
-const LIST_Y: i32 = grid::BAR_H + grid::MARGIN + grid::ROW_H;
-const LIST_X: i32 = grid::MARGIN;
+/// A window on a bigger screen has its own frame line, so the list sits flush with it (no margin)
+/// and the scroll bar is flush with the list (one line between them); the Cardputer Zero's screen keeps its margins.
+fn roomy() -> bool {
+    grid::sw() > grid::SCREEN_W || grid::sh() > grid::SCREEN_H
+}
+fn pad() -> i32 {
+    if roomy() { 0 } else { grid::MARGIN }
+}
+fn gap() -> i32 {
+    if roomy() { 0 } else { grid::GUTTER }
+}
+fn list_x() -> i32 {
+    pad()
+}
+fn list_y() -> i32 {
+    grid::BAR_H + pad()
+}
+/// The path row, along the bottom; the list and its scroll bar end where it starts.
+fn path_y() -> i32 {
+    list_bottom() - grid::ROW_H
+}
+fn path_w() -> i32 {
+    // In a window the corner cell beside it is the resize mark's.
+    if roomy() { list_w() } else { bar_x() + grid::scroll_w() - list_x() }
+}
+fn bar_x() -> i32 {
+    if roomy() { grid::sw() - pad() - grid::scroll_w() } else { grid::scroll_x() }
+}
 fn list_w() -> i32 {
-    grid::scroll_x() - grid::GUTTER - grid::MARGIN
+    bar_x() - gap() - pad()
 }
 fn visible() -> usize {
-    ((grid::sh() - grid::WINDOW_INSET - LIST_Y) / grid::ROW_H) as usize
+    ((path_y() - list_y()) / grid::ROW_H).max(1) as usize
 }
 /// The list's box and the scroll bar run down to y 168 (1 px above the screen's last row); the
 /// 5 px under the last whole row are the box's paper, not an empty band.
 fn list_bottom() -> i32 {
-    grid::frame_bottom() + 1
+    // In a window the list runs to the window's own frame line, with no gap under it.
+    if roomy() { grid::sh() } else { grid::frame_bottom() + 1 }
 }
 impl Files {
     pub fn new(dir: PathBuf) -> Self {
-        let mut f = Files { modal: None, clip: None, trash: fileops::trash_dir(), dir, entries: vec![], cursor: 0, scroll: 0, hidden: false, error: None, hover: None, sb_drag: false, info: None };
+        let mut f = Files { marked: None, anchor: 0, held: None, band: None, over: None, mods: (false, false), view: View::List, view_file: None, stamp: None, looked: Instant::now(), modal: None, clip: None, trash: fileops::trash_dir(), dir, entries: vec![], cursor: 0, scroll: 0, hidden: false, error: None, hover: None, sb_drag: false, info: None };
         f.reload(None);
         f
     }
 
+    /// The folder in the view the user last chose.
+    pub fn at(dir: PathBuf) -> Self {
+        let file = view_file();
+        let mut f = Self::new(dir);
+        f.view = load_view(&file);
+        f.view_file = Some(file);
+        f.reload(None);
+        f
+    }
+
+    fn set_view(&mut self, v: View) {
+        if v == self.view {
+            return;
+        }
+        let name = self.selected().map(|(e, _)| e.name);
+        self.view = v;
+        self.hover = None;
+        self.reload(name.as_deref());
+        if let Some(p) = &self.view_file {
+            let _ = p.parent().map(std::fs::create_dir_all);
+            if let Err(e) = std::fs::write(p, if v == View::List { "list\n" } else { "icons\n" }) {
+                eprintln!("[files] {}: {e}", p.display());
+            }
+        }
+    }
+
+    fn folder_time(&self) -> Option<SystemTime> {
+        std::fs::metadata(&self.dir).and_then(|m| m.modified()).ok()
+    }
+
+    /// Entries in a row: one in the list, as many cells as fit as icons.
+    fn per_row(&self) -> usize {
+        if self.view == View::List { 1 } else { (list_w() / CELL_MIN).max(1) as usize }
+    }
+    fn row_h(&self) -> i32 {
+        match self.view {
+            View::List => grid::ROW_H,
+            // Three rows on the Cardputer Zero's screen, the desk's own spacing in a window.
+            View::Icons => if roomy() { 52 } else { 45 },
+        }
+    }
+    fn rows(&self) -> usize {
+        self.entries.len().div_ceil(self.per_row())
+    }
+    /// Whole rows in view.
+    fn shown_rows(&self) -> usize {
+        if self.view == View::List { visible() } else { ((path_y() - list_y()) / self.row_h()).max(1) as usize }
+    }
+    /// The cell of entry `i` (which may lie outside the view).
+    fn cell(&self, i: usize) -> Rect {
+        let per = self.per_row();
+        let y = list_y() + ((i / per) as i32 - self.scroll as i32) * self.row_h();
+        if self.view == View::List {
+            return Rect::new(list_x(), y, list_w() as u32, grid::ROW_H as u32);
+        }
+        let step = list_w() / per as i32;
+        let w = step.min(CELL_W);
+        Rect::new(list_x() + (i % per) as i32 * step + (step - w) / 2, y, w as u32, self.row_h() as u32)
+    }
+
+    /// The button for the folder above, at the left of the path row.
+    fn up_button(&self) -> Option<Rect> {
+        self.dir.parent().map(|_| Rect::new(list_x(), path_y(), 20, grid::ROW_H as u32))
+    }
+
     fn reload(&mut self, select: Option<&str>) {
-        match read_dir(&self.dir, self.hidden) {
+        self.stamp = self.folder_time();
+        match read_dir(&self.dir, self.hidden, self.view == View::List) {
             Ok(v) => {
                 self.entries = v;
                 self.error = None;
@@ -173,18 +350,22 @@ impl Files {
             Err(e) => {
                 self.entries.clear();
                 self.error = Some(e);
-                if self.dir.parent().is_some() {
-                    self.entries.push(Entry { name: "..".into(), is_dir: true, size: 0, parent: true });
+                if self.view == View::List && self.dir.parent().is_some() {
+                    self.entries.push(Entry::up());
                 }
             }
         }
         self.cursor = select.and_then(|n| self.entries.iter().position(|e| e.name == n)).unwrap_or(0);
+        self.marked = None;
+        self.held = None;
+        self.band = None;
+        self.anchor = self.cursor;
         self.scroll = 0;
         self.follow();
     }
 
     fn follow(&mut self) {
-        self.scroll = widgets::follow_scroll(self.cursor, self.scroll, visible(), self.entries.len());
+        self.scroll = widgets::follow_scroll(self.cursor / self.per_row(), self.scroll, self.shown_rows(), self.rows());
     }
 
     fn up(&mut self) {
@@ -212,10 +393,91 @@ impl Files {
         AppAction::None
     }
 
-    /// The selected entry and its path (not the ".." row).
+    fn is_selected(&self, i: usize) -> bool {
+        match &self.marked {
+            None => i == self.cursor,
+            Some(m) => self.entries.get(i).is_some_and(|e| !e.parent && m.contains(&e.name)),
+        }
+    }
+
+    /// The selected entries and their paths, in the order shown (never the ".." row).
+    fn selection(&self) -> Vec<(Entry, PathBuf)> {
+        self.entries.iter().enumerate().filter(|(i, e)| !e.parent && self.is_selected(*i)).map(|(_, e)| (e.clone(), self.dir.join(&e.name))).collect()
+    }
+
+    /// The selection when it is exactly one item.
     fn selected(&self) -> Option<(Entry, PathBuf)> {
-        let e = self.entries.get(self.cursor)?;
-        (!e.parent).then(|| (e.clone(), self.dir.join(&e.name)))
+        let mut v = self.selection();
+        if v.len() == 1 { v.pop() } else { None }
+    }
+
+    /// What is selected, as names to change one by one.
+    fn names(&self) -> BTreeSet<String> {
+        self.selection().into_iter().map(|(e, _)| e.name).collect()
+    }
+
+    /// "x", or "3 items".
+    fn called(items: &[(Entry, PathBuf)]) -> String {
+        match items {
+            [(e, _)] => e.name.clone(),
+            _ => crate::launcher::i18n::tr_s(&format!("{} items", items.len())),
+        }
+    }
+
+    /// Select everything from the anchor to the cursor.
+    fn select_range(&mut self) {
+        let (a, b) = (self.anchor.min(self.cursor), self.anchor.max(self.cursor));
+        self.marked = Some(self.entries.iter().skip(a).take(b - a + 1).filter(|e| !e.parent).map(|e| e.name.clone()).collect());
+    }
+
+    fn select_all(&mut self) {
+        self.marked = Some(self.entries.iter().filter(|e| !e.parent).map(|e| e.name.clone()).collect());
+    }
+
+    /// The area the files are listed in.
+    fn area(&self) -> Rect {
+        Rect::new(list_x(), list_y(), list_w() as u32, (path_y() - list_y()) as u32)
+    }
+
+    /// The folder a drop at (x, y) goes into: the folder or ".." under the pointer, the button for
+    /// the folder above, else the folder shown.
+    fn folder_at(&self, x: i32, y: i32) -> Option<PathBuf> {
+        let above = || self.dir.parent().map(Path::to_path_buf);
+        if self.up_button().is_some_and(|b| contains(b, x, y)) {
+            return above();
+        }
+        if !contains(self.area(), x, y) {
+            return None;
+        }
+        match self.row_at(x, y).map(|i| (i, &self.entries[i])) {
+            Some((_, e)) if e.parent => above(),
+            // Not into one of the items being dragged.
+            Some((i, e)) if e.is_dir && !(self.held.is_some() && self.is_selected(i)) => Some(self.dir.join(&e.name)),
+            _ => Some(self.dir.clone()),
+        }
+    }
+
+    /// Pull the band to (x, y) and select what it touches.
+    fn pull_band(&mut self, x: i32, y: i32) {
+        let dy = self.scroll as i32 * self.row_h();
+        let Some(b) = &mut self.band else { return };
+        b.pos = (x, y + dy);
+        b.moved |= (b.pos.0 - b.start.0).abs() > home::DRAG_SLOP || (b.pos.1 - b.start.1).abs() > home::DRAG_SLOP;
+        if !b.moved {
+            return;
+        }
+        let (x0, x1, y0, y1) = (b.start.0.min(b.pos.0), b.start.0.max(b.pos.0), b.start.1.min(b.pos.1), b.start.1.max(b.pos.1));
+        let mut m = b.base.clone();
+        for (i, e) in self.entries.iter().enumerate() {
+            let r = self.cell(i);
+            // Icons are smaller than their cells: the band has to reach the middle part.
+            let inset = if self.view == View::Icons { 12 } else { 0 };
+            if !e.parent && r.x() + inset <= x1 && r.right() - inset > x0 && r.y() + dy <= y1 && r.bottom() + dy > y0 {
+                m.insert(e.name.clone());
+                self.cursor = i;
+            }
+        }
+        self.marked = Some(m);
     }
 
     fn say(msg: impl Into<String>) -> AppAction {
@@ -235,6 +497,7 @@ impl Files {
     fn refresh(&mut self, name: Option<&str>) {
         let old = self.cursor;
         self.reload(name);
+        self.over = None;
         if name.is_none() || !self.entries.get(self.cursor).map_or(false, |e| Some(e.name.as_str()) == name) {
             self.cursor = old.min(self.entries.len().saturating_sub(1));
             self.follow();
@@ -251,23 +514,37 @@ impl Files {
     }
 
     /// The selection, when it sits directly in the Trash and so can be put back.
-    fn restorable(&self) -> Option<PathBuf> {
-        let (_, p) = self.selected()?;
-        (p.parent().map(Path::to_path_buf) == self.trash_files()).then_some(p)
+    fn restorable(&self) -> Vec<PathBuf> {
+        let files = self.trash_files();
+        self.selection().into_iter().map(|(_, p)| p).filter(|p| p.parent().map(Path::to_path_buf) == files).collect()
+    }
+
+    /// Drop these from what waits for Paste (they are gone, or somewhere else now).
+    fn forget(&mut self, gone: &dyn Fn(&Path) -> bool) {
+        if let Some((c, _)) = &mut self.clip {
+            c.retain(|p| !gone(p));
+            if c.is_empty() {
+                self.clip = None;
+            }
+        }
     }
 
     fn restore(&mut self) -> AppAction {
-        let (Some(p), Some(t)) = (self.restorable(), self.trash.clone()) else { return AppAction::None };
-        match fileops::restore(&p, &t) {
-            Ok(to) => {
-                if self.clip.as_ref().map_or(false, |(c, _)| *c == p) {
-                    self.clip = None;
-                }
-                self.refresh(None);
-                let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                Self::say(Self::note("Restored", &name))
+        let (items, Some(t)) = (self.restorable(), self.trash.clone()) else { return AppAction::None };
+        let (mut done, mut failed) = (Vec::new(), None);
+        for p in &items {
+            match fileops::restore(p, &t) {
+                Ok(to) => done.push(to),
+                Err(e) => failed = Some(e),
             }
-            Err(e) => Self::say(e),
+        }
+        self.forget(&|c| items.iter().any(|p| p == c));
+        self.refresh(None);
+        match (failed, done.as_slice()) {
+            (Some(e), _) => Self::say(e),
+            (None, [one]) => Self::say(Self::note("Restored", &file_name(one))),
+            (None, []) => AppAction::None,
+            (None, _) => Self::say(Self::note("Restored", &crate::launcher::i18n::tr_s(&format!("{} items", done.len())))),
         }
     }
 
@@ -303,13 +580,18 @@ impl Files {
     }
 
     fn ask_delete(&mut self) {
-        let Some((e, p)) = self.selected() else { return };
-        let (lines, label, forever) = if self.in_trash(&p) {
-            (vec![format!("Delete \"{}\"?", e.name), "It is removed for good.".to_string()], "Delete", true)
-        } else {
-            (vec![format!("Move \"{}\" to the Trash?", e.name), "Get it back from Go to Trash.".to_string()], "Trash", false)
+        let items = self.selection();
+        let Some((_, first)) = items.first() else { return };
+        let what = match items.as_slice() {
+            [(e, _)] => format!("\"{}\"", e.name),
+            _ => format!("{} items", items.len()),
         };
-        self.modal = Some(Dialog::confirm(lines, label, Ask::Delete(p, forever)));
+        let (lines, label, forever) = if self.in_trash(first) {
+            (vec![format!("Delete {what}?"), "It is removed for good.".to_string()], "Delete", true)
+        } else {
+            (vec![format!("Move {what} to the Trash?"), "Get it back from Go to Trash.".to_string()], "Trash", false)
+        };
+        self.modal = Some(Dialog::confirm(lines, label, Ask::Delete(items.into_iter().map(|i| i.1).collect(), forever)));
     }
 
     fn ask_open_with(&mut self) {
@@ -317,44 +599,50 @@ impl Files {
         if e.is_dir {
             return;
         }
-        let mut rows: Vec<String> = ["Text Editor", "Images", "Sheet", "Music"].iter().map(|s| s.to_string()).collect();
-        if paint_installed() {
-            rows.push("Paint".into());
-        }
+        let rows: Vec<String> = open_with_apps().iter().map(|s| s.to_string()).collect();
         let title = format!("Open \"{}\" with:", e.name);
         self.modal = Some(Dialog::new(DialogKind::Pick(ListPicker::new(&title, rows).with_button("Open")), Ask::OpenWith(p)));
     }
 
     fn copy_or_cut(&mut self, cut: bool) -> AppAction {
-        match self.selected() {
-            Some((e, p)) => {
-                self.clip = Some((p, cut));
-                Self::say(Self::note(if cut { "Cut" } else { "Copied" }, &e.name))
-            }
-            None => AppAction::None,
+        let items = self.selection();
+        if items.is_empty() {
+            return AppAction::None;
         }
+        let what = Self::called(&items);
+        self.clip = Some((items.into_iter().map(|i| i.1).collect(), cut));
+        Self::say(Self::note(if cut { "Cut" } else { "Copied" }, &what))
     }
 
     fn paste(&mut self) -> AppAction {
-        let Some((src, cut)) = self.clip.clone() else { return Self::say("Nothing to paste") };
-        if std::fs::symlink_metadata(&src).is_err() {
+        let Some((srcs, cut)) = self.clip.clone() else { return Self::say("Nothing to paste") };
+        let there: Vec<&PathBuf> = srcs.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()).collect();
+        if there.is_empty() {
             self.clip = None;
             return Self::say("The copied item is gone");
         }
-        if cut && src.parent() == Some(self.dir.as_path()) {
+        if cut && there.iter().all(|p| p.parent() == Some(self.dir.as_path())) {
             return Self::say("It is already here");
         }
-        let r = if cut { fileops::move_to(&src, &self.dir) } else { fileops::copy_to(&src, &self.dir) };
-        match r {
-            Ok(p) => {
-                if cut {
-                    self.clip = None;
-                }
-                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                self.refresh(Some(&name));
-                Self::say(Self::note(if cut { "Moved" } else { "Pasted" }, &name))
+        let (mut done, mut failed) = (Vec::new(), None);
+        for src in there {
+            match if cut { fileops::move_to(src, &self.dir) } else { fileops::copy_to(src, &self.dir) } {
+                Ok(p) => done.push(file_name(&p)),
+                Err(e) => failed = Some(e),
             }
-            Err(e) => Self::say(e),
+        }
+        if cut && failed.is_none() {
+            self.clip = None;
+        }
+        self.refresh(done.first().map(String::as_str));
+        if done.len() > 1 {
+            self.marked = Some(done.iter().cloned().collect());
+        }
+        let verb = if cut { "Moved" } else { "Pasted" };
+        match (failed, done.as_slice()) {
+            (Some(e), _) => Self::say(e),
+            (None, [one]) => Self::say(Self::note(verb, one)),
+            (None, _) => Self::say(Self::note(verb, &crate::launcher::i18n::tr_s(&format!("{} items", done.len())))),
         }
     }
 
@@ -377,8 +665,8 @@ impl Files {
             (Ask::Rename(path), DialogOut::Name(n)) => match fileops::rename(&path, &n) {
                 Ok(p) => {
                     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    if self.clip.as_ref().map_or(false, |(c, _)| *c == path) {
-                        self.clip = Some((p, self.clip.as_ref().map_or(false, |c| c.1)));
+                    if let Some((c, _)) = &mut self.clip {
+                        c.iter_mut().filter(|c| **c == path).for_each(|c| *c = p.clone());
                     }
                     self.refresh(Some(&name));
                     return Self::say(self.hidden_note("Renamed to", &name));
@@ -388,30 +676,31 @@ impl Files {
                     return Self::say(e);
                 }
             },
-            (Ask::Delete(path, forever), DialogOut::Ok) => {
-                let r = match (&self.trash, forever) {
-                    (Some(t), true) => fileops::delete_from_trash(&path, t),
-                    (None, true) => fileops::remove_any(&path).map_err(|e| e.to_string()),
-                    (Some(t), false) => fileops::trash(&path, t).map(|_| ()),
-                    (None, false) => Err("No Trash folder (HOME is not set)".to_string()),
-                };
-                return match r {
-                    Ok(()) => {
-                        if self.clip.as_ref().map_or(false, |(c, _)| *c == path) {
-                            self.clip = None;
-                        }
-                        self.refresh(None);
-                        Self::say(if forever { "Deleted" } else { "Moved to the Trash" })
+            (Ask::Delete(paths, forever), DialogOut::Ok) => {
+                let (mut gone, mut failed) = (Vec::new(), None);
+                for path in &paths {
+                    let r = match (&self.trash, forever) {
+                        (Some(t), true) => fileops::delete_from_trash(path, t),
+                        (None, true) => fileops::remove_any(path).map_err(|e| e.to_string()),
+                        (Some(t), false) => fileops::trash(path, t).map(|_| ()),
+                        (None, false) => Err("No Trash folder (HOME is not set)".to_string()),
+                    };
+                    match r {
+                        Ok(()) => gone.push(path),
+                        Err(e) => failed = Some(e),
                     }
-                    Err(e) => Self::say(e),
+                }
+                self.forget(&|c| gone.iter().any(|p| *p == c));
+                self.refresh(None);
+                return match failed {
+                    Some(e) => Self::say(e),
+                    None => Self::say(if forever { "Deleted" } else { "Moved to the Trash" }),
                 };
             }
             (Ask::EmptyTrash, DialogOut::Ok) => {
                 let Some(t) = self.trash.clone() else { return AppAction::None };
                 let r = fileops::empty_trash(&t);
-                if self.clip.as_ref().map_or(false, |(c, _)| fileops::in_trash(c, &t)) {
-                    self.clip = None;
-                }
+                self.forget(&|c| fileops::in_trash(c, &t));
                 // Inside a trashed folder that is now gone: back to the Trash itself.
                 if self.in_trash(&self.dir) && !self.dir.is_dir() {
                     self.dir = t.join("files");
@@ -424,11 +713,7 @@ impl Files {
                 };
             }
             (Ask::OpenWith(path), DialogOut::Pick(i)) => {
-                let mut names = vec!["Text Editor", "Images", "Sheet", "Music"];
-                if paint_installed() {
-                    names.push("Paint");
-                }
-                if let Some(n) = names.get(i) {
+                if let Some(n) = open_with_apps().get(i) {
                     return AppAction::Open { app: Some((*n).to_string()), path };
                 }
             }
@@ -453,20 +738,26 @@ impl Files {
     }
 
     fn row_at(&self, x: i32, y: i32) -> Option<usize> {
-        let r = Rect::new(LIST_X, LIST_Y, list_w() as u32, (visible() as i32 * grid::ROW_H) as u32);
-        if !contains(r, x, y) {
-            return None;
-        }
-        let i = self.scroll + ((y - LIST_Y) / grid::ROW_H) as usize;
-        (i < self.entries.len()).then_some(i)
+        let per = self.per_row();
+        let first = self.scroll * per;
+        (first..self.entries.len().min(first + self.shown_rows() * per)).find(|&i| contains(self.cell(i), x, y))
     }
 
     fn scrollbar(&self) -> ScrollBar {
-        let r = Rect::new(grid::scroll_x(), LIST_Y, grid::SCROLL_W as u32, (list_bottom() - LIST_Y) as u32);
-        ScrollBar::new(r, self.entries.len(), visible(), self.scroll)
+        let r = Rect::new(bar_x(), list_y(), grid::scroll_w() as u32, (path_y() - list_y()) as u32);
+        ScrollBar::new(r, self.rows(), self.shown_rows(), self.scroll)
+    }
+
+    /// Up or down by rows, staying in the column; past the end, the last row.
+    fn move_row(&mut self, delta: isize) {
+        let per = self.per_row() as isize;
+        let (row, col) = (self.cursor as isize / per, self.cursor as isize % per);
+        let to = (row + delta).clamp(0, self.rows().saturating_sub(1) as isize);
+        self.move_cursor(to * per + col - self.cursor as isize);
     }
 
     fn move_cursor(&mut self, delta: isize) {
+        self.marked = None;
         let max = self.entries.len().saturating_sub(1) as isize;
         self.cursor = (self.cursor as isize + delta).clamp(0, max) as usize;
         self.follow();
@@ -478,12 +769,19 @@ impl LauncherApp for Files {
         crate::launcher::app::Sizing::Flexible
     }
 
+    fn resize_cell(&self) -> bool {
+        true
+    }
+
     fn help(&self) -> Vec<(String, String)> {
         let k = |a: &str, b: &str| (a.to_string(), b.to_string());
         vec![
             k("Up / Down", "Move the selection"),
-            k("Return / Right", "Open"),
-            k("Backspace / Left", "Go up"),
+            k("Return", "Open"),
+            k("Shift+Up / Down", "Select more"),
+            k("Ctrl+A", "Select All"),
+            k("Backspace", "Go up"),
+            k("Ctrl+1 / 2", "Icons / list"),
             k("F2", "Rename"),
             k("Ctrl+C / X / V", "Copy / cut / paste"),
             k("Ctrl+N", "New Folder..."),
@@ -496,6 +794,32 @@ impl LauncherApp for Files {
         crate::launcher::i18n::app_name("files")
     }
 
+    fn window_title(&self) -> String {
+        if Some(&self.dir) == self.trash_files().as_ref() {
+            return crate::launcher::i18n::tr("Trash").to_string();
+        }
+        self.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "/".into())
+    }
+
+    /// Look at the folder now and then: what other apps put there or took away shows by itself.
+    fn tick(&mut self, _ctx: &Ctx) -> bool {
+        if self.looked.elapsed() < Duration::from_secs(1) || self.modal.is_some() || self.info.is_some() || self.sb_drag {
+            return false;
+        }
+        self.looked = Instant::now();
+        if self.folder_time() == self.stamp {
+            return false;
+        }
+        if self.held.is_some() || self.band.is_some() {
+            return false;
+        }
+        let (name, scroll, marked) = (self.entries.get(self.cursor).map(|e| e.name.clone()), self.scroll, self.marked.take());
+        self.refresh(name.as_deref());
+        self.marked = marked.map(|m| m.into_iter().filter(|n| self.entries.iter().any(|e| e.name == *n)).collect());
+        self.scroll = scroll.min(self.rows().saturating_sub(self.shown_rows()));
+        true
+    }
+
     fn describe(&self) -> String {
         if let Some(e) = &self.error {
             return format!("Files: {} (cannot read: {e})", self.dir.display());
@@ -503,12 +827,12 @@ impl LauncherApp for Files {
         let mut out = format!("Files: {}\n", self.dir.display());
         for (i, e) in self.entries.iter().take(30).enumerate() {
             let name = if e.parent { "..".to_string() } else if e.is_dir { format!("{}/", e.name) } else { format!("{} ({} bytes)", e.name, e.size) };
-            out.push_str(&format!("{} {}\n", if i == self.cursor { ">" } else { " " }, name));
+            out.push_str(&format!("{} {}\n", if self.is_selected(i) { ">" } else { " " }, name));
         }
         if self.entries.len() > 30 {
             out.push_str(&format!("[{} more]\n", self.entries.len() - 30));
         }
-        out.push_str("(> marks the selected row)");
+        out.push_str("(> marks what is selected)");
         if let Some(i) = &self.info {
             out.push_str(&format!("\nInfo card for {}:", i.title));
             for (k, v) in &i.rows {
@@ -523,10 +847,18 @@ impl LauncherApp for Files {
 
     fn menu(&self) -> Vec<MenuItem> {
         let mut v = Vec::new();
+        let many = self.selection().len() > 1;
+        if many {
+            v.push(MenuItem::new("copy", "Copy"));
+            v.push(MenuItem::new("cut", "Cut"));
+            v.push(MenuItem::new("delete", "Delete..."));
+        }
         if let Some((e, _)) = self.selected() {
             v.push(MenuItem::new("open", if e.is_dir { "Open folder" } else { "Open" }));
             if !e.is_dir {
                 v.push(MenuItem::new("with", "Open With..."));
+            } else if roomy() {
+                v.push(MenuItem::new("newwin", "Open in New Window"));
             }
             v.push(MenuItem::new("rename", "Rename..."));
             v.push(MenuItem::new("copy", "Copy"));
@@ -535,7 +867,7 @@ impl LauncherApp for Files {
         if self.clip.is_some() {
             v.push(MenuItem::new("paste", "Paste"));
         }
-        if self.restorable().is_some() {
+        if !self.restorable().is_empty() {
             v.push(MenuItem::new("restore", "Restore"));
         }
         if self.selected().is_some() {
@@ -546,6 +878,8 @@ impl LauncherApp for Files {
             v.push(MenuItem::new("empty", "Empty Trash..."));
         }
         v.push(MenuItem::new("newdir", "New Folder..."));
+        v.push(MenuItem::new("all", "Select All"));
+        v.push(MenuItem::new("view", if self.view == View::Icons { "View as List" } else { "View as Icons" }));
         v.push(MenuItem::new("hidden", if self.hidden { "Hide hidden files" } else { "Show hidden files" }));
         v.push(MenuItem::new("home", "Go Home"));
         v.push(MenuItem::new("trash", "Go to Trash"));
@@ -557,14 +891,24 @@ impl LauncherApp for Files {
         if self.modal.is_some() || self.info.is_some() {
             return Some(Vec::new());
         }
-        if let Some(i) = self.row_at(x, y) {
+        let at = self.row_at(x, y);
+        // On one of the selected items the menu is for all of them.
+        if let Some(i) = at.filter(|&i| !self.is_selected(i)) {
             self.cursor = i;
+            self.marked = None;
         }
         let mut v = Vec::new();
-        if self.selected().is_some() {
+        if at.is_some() && self.selection().len() > 1 {
+            v.extend([MenuItem::new("delete", "Delete..."), MenuItem::new("copy", "Copy"), MenuItem::new("cut", "Cut")]);
+        // Between the icons the menu is the folder's own.
+        } else if self.selected().is_some() && (at.is_some() || self.view == View::List) {
+            v.push(MenuItem::new("open", "Open"));
+            if self.selected().is_some_and(|(e, _)| !e.is_dir) {
+                v.push(MenuItem::new("with", "Open With..."));
+            } else if roomy() {
+                v.push(MenuItem::new("newwin", "Open in New Window"));
+            }
             v.extend([
-                MenuItem::new("open", "Open"),
-                MenuItem::new("with", "Open With..."),
                 MenuItem::new("rename", "Rename..."),
                 MenuItem::new("delete", "Delete..."),
                 MenuItem::new("info", "Info..."),
@@ -584,6 +928,8 @@ impl LauncherApp for Files {
     fn open_path(&mut self, path: &Path) -> Result<(), String> {
         let dir = if path.is_dir() { path } else { path.parent().ok_or("No folder")? };
         self.dir = dir.to_path_buf();
+        self.modal = None;
+        self.info = None;
         let name = if path.is_dir() { None } else { path.file_name().map(|n| n.to_string_lossy().into_owned()) };
         self.reload(name.as_deref());
         Ok(())
@@ -592,7 +938,14 @@ impl LauncherApp for Files {
     fn menu_action(&mut self, id: &str, _ctx: &Ctx) -> AppAction {
         match id {
             "open" => return self.open(),
+            "all" => self.select_all(),
             "with" => self.ask_open_with(),
+            "newwin" => {
+                if let Some((_, path)) = self.selected().filter(|(e, _)| e.is_dir) {
+                    return AppAction::Open { app: None, path };
+                }
+            }
+            "view" => self.set_view(if self.view == View::Icons { View::List } else { View::Icons }),
             "rename" => self.ask_rename(),
             "delete" => self.ask_delete(),
             "restore" => return self.restore(),
@@ -652,18 +1005,49 @@ impl LauncherApp for Files {
                 Keycode::V => return self.paste(),
                 Keycode::N => self.ask_new_folder(),
                 Keycode::O => self.ask_open_with(),
+                Keycode::Num1 => self.set_view(View::Icons),
+                Keycode::Num2 => self.set_view(View::List),
+                Keycode::A => self.select_all(),
                 _ => {}
             }
             return AppAction::None;
+        }
+        if self.held.is_some() || self.band.is_some() {
+            if key == Keycode::Escape {
+                self.held = None;
+                self.band = None;
+            }
+            return AppAction::None;
+        }
+        // Shift with a move selects from where it started.
+        if mods.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD) {
+            let k = arrow_alias(key);
+            let grid = self.view == View::Icons;
+            if matches!(k, Keycode::Up | Keycode::Down | Keycode::Home | Keycode::End) || (grid && matches!(k, Keycode::Left | Keycode::Right)) {
+                let anchor = if self.marked.is_some() { self.anchor } else { self.cursor };
+                match k {
+                    Keycode::Up => self.move_row(-1),
+                    Keycode::Down => self.move_row(1),
+                    Keycode::Left => self.move_cursor(-1),
+                    Keycode::Right => self.move_cursor(1),
+                    Keycode::Home => self.move_cursor(-(self.cursor as isize)),
+                    _ => self.move_cursor(self.entries.len() as isize),
+                }
+                self.anchor = anchor;
+                self.select_range();
+                return AppAction::None;
+            }
         }
         match arrow_alias(key) {
             Keycode::F2 => self.ask_rename(),
             Keycode::Delete => self.ask_delete(),
             Keycode::Escape => return AppAction::Quit,
-            Keycode::Up => self.move_cursor(-1),
-            Keycode::Down => self.move_cursor(1),
-            Keycode::PageUp => self.move_cursor(-(visible() as isize)),
-            Keycode::PageDown => self.move_cursor(visible() as isize),
+            Keycode::Up => self.move_row(-1),
+            Keycode::Down => self.move_row(1),
+            Keycode::PageUp => self.move_row(-(self.shown_rows() as isize)),
+            Keycode::PageDown => self.move_row(self.shown_rows() as isize),
+            Keycode::Left if self.view == View::Icons => self.move_cursor(-1),
+            Keycode::Right if self.view == View::Icons => self.move_cursor(1),
             Keycode::Home => self.move_cursor(-(self.cursor as isize)),
             Keycode::End => self.move_cursor(self.entries.len() as isize),
             Keycode::Left | Keycode::Backspace => self.up(),
@@ -703,63 +1087,175 @@ impl LauncherApp for Files {
         match ev {
             PointerEvent::Move { x, y } => self.hover = self.row_at(x, y),
             PointerEvent::Wheel { dy, .. } => {
-                let max = self.entries.len().saturating_sub(visible());
+                let max = self.rows().saturating_sub(self.shown_rows());
                 self.scroll = if dy > 0 { self.scroll.saturating_sub(1) } else { (self.scroll + 1).min(max) };
             }
             PointerEvent::Down { x, y, button: 0, clicks } => {
+                let (toggle, shift) = std::mem::take(&mut self.mods);
                 let sb = self.scrollbar();
                 match sb.hit(x, y) {
                     Some(SbPart::Up) => self.scroll = self.scroll.saturating_sub(1),
-                    Some(SbPart::Down) => self.scroll = (self.scroll + 1).min(self.entries.len().saturating_sub(visible())),
-                    Some(SbPart::PageUp) => self.scroll = self.scroll.saturating_sub(visible()),
-                    Some(SbPart::PageDown) => self.scroll = (self.scroll + visible()).min(self.entries.len().saturating_sub(visible())),
+                    Some(SbPart::Down) => self.scroll = (self.scroll + 1).min(self.rows().saturating_sub(self.shown_rows())),
+                    Some(SbPart::PageUp) => self.scroll = self.scroll.saturating_sub(self.shown_rows()),
+                    Some(SbPart::PageDown) => self.scroll = (self.scroll + self.shown_rows()).min(self.rows().saturating_sub(self.shown_rows())),
                     Some(SbPart::Thumb) => self.sb_drag = true,
                     None => {
-                        if let Some(i) = self.row_at(x, y) {
-                            self.cursor = i;
-                            if clicks >= 2 {
+                        if self.up_button().is_some_and(|b| contains(b, x, y)) {
+                            self.up();
+                        } else if let Some(i) = self.row_at(x, y) {
+                            let held = Held { idx: i, start: (x, y), pos: (x, y), active: false, outside: false };
+                            if shift {
+                                if self.marked.is_none() {
+                                    self.anchor = self.cursor;
+                                }
+                                self.cursor = i;
+                                self.select_range();
+                            } else if toggle {
+                                let mut m = self.names();
+                                let e = &self.entries[i];
+                                if !e.parent && !m.remove(&e.name) {
+                                    m.insert(e.name.clone());
+                                }
+                                self.cursor = i;
+                                self.anchor = i;
+                                self.marked = Some(m);
+                            } else if clicks >= 2 {
+                                self.cursor = i;
+                                self.marked = None;
                                 return self.open();
+                            } else {
+                                // A press on one of several selected keeps them all, to drag them.
+                                if !(self.marked.is_some() && self.is_selected(i)) {
+                                    self.marked = None;
+                                }
+                                self.cursor = i;
+                                self.anchor = i;
+                                self.held = (!self.entries[i].parent).then_some(held);
                             }
+                        } else if contains(self.area(), x, y) {
+                            let base = if toggle || shift { self.names() } else { BTreeSet::new() };
+                            let y = y + self.scroll as i32 * self.row_h();
+                            self.band = Some(Band { start: (x, y), pos: (x, y), base: base.clone(), moved: false });
+                            self.marked = Some(base);
                         }
                     }
                 }
             }
             PointerEvent::Drag { y, .. } if self.sb_drag => self.scroll = self.scrollbar().offset_for_y(y),
-            PointerEvent::Up { .. } => self.sb_drag = false,
+            PointerEvent::Drag { x, y, .. } if self.band.is_some() => self.pull_band(x, y),
+            PointerEvent::Drag { x, y, .. } => {
+                if let Some(h) = &mut self.held {
+                    h.pos = (x, y);
+                    h.outside = false;
+                    h.active |= (x - h.start.0).abs() > home::DRAG_SLOP || (y - h.start.1).abs() > home::DRAG_SLOP;
+                }
+            }
+            PointerEvent::Up { x, y, .. } => {
+                self.sb_drag = false;
+                self.band = None;
+                let Some(h) = self.held else { return AppAction::None };
+                if !h.active {
+                    // A plain click on one of several selected leaves just that one.
+                    self.held = None;
+                    self.marked = None;
+                    self.cursor = h.idx;
+                    return AppAction::None;
+                }
+                let dir = if h.outside { None } else { self.folder_at(x, y) };
+                let files = self.dragged();
+                self.held = None;
+                if let Some(dir) = dir.filter(|d| *d != self.dir) {
+                    let text = move_items(&files, &dir);
+                    self.refresh(None);
+                    return AppAction::Toast(text);
+                }
+            }
             _ => {}
         }
         AppAction::None
     }
 
-    fn draw(&mut self, c: &mut Canvas, _assets: &mut AssetStore, ctx: &Ctx) {
+    fn click_mods(&mut self, toggle: bool, shift: bool) {
+        self.mods = (toggle, shift);
+    }
+
+    fn dragged(&self) -> Vec<PathBuf> {
+        match self.held {
+            Some(h) if h.active => self.selection().into_iter().map(|i| i.1).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn drag_outside(&mut self) {
+        if let Some(h) = &mut self.held {
+            h.outside = true;
+        }
+    }
+
+    fn drag_end(&mut self) {
+        self.held = None;
+    }
+
+    fn drop_dir(&self, x: i32, y: i32) -> Option<PathBuf> {
+        // Anywhere else in the window (its path row) means the folder shown.
+        self.folder_at(x, y).or_else(|| Some(self.dir.clone()))
+    }
+
+    fn drag_over(&mut self, at: Option<(i32, i32)>) {
+        self.over = at;
+    }
+
+    fn draw(&mut self, c: &mut Canvas, assets: &mut AssetStore, ctx: &Ctx) {
+        // The window may have been resized since the last key: other cells to a row, other rows in view.
+        self.scroll = self.scroll.min(self.rows().saturating_sub(self.shown_rows()));
         let (tm, fs) = (ctx.tm, ctx.fs);
         let ink = tm.get_color("foreground");
-        let paper = tm.get_color("widget_face_active");
+        let paper = tm.get_color("list_bg");
         let faint = crate::launcher::widgets::secondary_ink(tm);
         let line = tm.get_color("line");
-        let alt = tm.get_color("surface_alt");
+        let alt = if tm.relief().is_some() { tm.get_color("home_bg") } else { tm.get_color("surface_alt") };
         let soft = tm.get_color("accent_soft");
         ui::fill_rect(c, Rect::new(0, grid::BAR_H, grid::sw() as u32, (grid::sh() - grid::BAR_H) as u32), tm.get_color("home_bg"));
 
-        // Path bar, boxed, with a rule under it.
-        let bar = Rect::new(LIST_X, grid::BAR_H + grid::MARGIN, list_w() as u32, grid::ROW_H as u32);
+        // Path bar, boxed, along the bottom.
+        let bar = Rect::new(list_x(), path_y(), path_w() as u32, grid::ROW_H as u32);
         ui::fill_rect(c, bar, alt);
-        let mut path_w = list_w() - 12;
+        // The folder above: an arrow in a cell of its own.
+        let px = match self.up_button() {
+            Some(b) => {
+                for i in 0..5 {
+                    ui::fill_rect(c, Rect::new(b.x() + 10 - i, b.y() + 4 + i, (2 * i + 1) as u32, 1), ink);
+                }
+                ui::fill_rect(c, Rect::new(b.x() + 9, b.y() + 9, 3, 3), ink);
+                ui::fill_rect(c, Rect::new(b.right() - 1, b.y(), 1, b.height()), line);
+                b.right() + 5
+            }
+            None => bar.x() + 6,
+        };
+        let mut room = bar.right() - px - 6;
         if let Some((p, cut)) = &self.clip {
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = match p.as_slice() {
+                [one] => file_name(one),
+                _ => crate::launcher::i18n::tr_s(&format!("{} items", p.len())),
+            };
             let tag = chrome::fit_text(fs, &format!("{}: {name}", crate::launcher::i18n::tr(if *cut { "Cut" } else { "Copy" })), 96);
             let w = fs.measure_text(&tag);
             fs.draw_text(c, bar.right() - w - 6, bar.y() + 1, &tag, faint);
-            path_w -= w + 8;
+            room -= w + 8;
+        } else if self.error.is_none() {
+            let n = self.entries.iter().filter(|e| !e.parent).count();
+            let count = crate::launcher::i18n::tr_s(&if n == 1 { "1 item".to_string() } else { format!("{n} items") });
+            let w = fs.measure_text(&count);
+            fs.draw_text(c, bar.right() - w - 6, bar.y() + 1, &count, faint);
+            room -= w + 8;
         }
         // "~/Documents/work": the home folder short, and the end of a long path kept (the folder
         // you are in matters more than where it starts).
-        let shown = chrome::fit_text_end(fs, &crate::launcher::fileops::tilde(&self.dir), path_w);
-        fs.draw_text(c, bar.x() + 6, bar.y() + 1, &shown, ink);
-        widgets::draw_row_rule(c, tm, bar);
+        let shown = chrome::fit_text_end(fs, &crate::launcher::fileops::tilde(&self.dir), room);
+        fs.draw_text(c, px, bar.y() + 1, &shown, ink);
         ui::draw_rect(c, bar, line);
 
-        let area = Rect::new(LIST_X, LIST_Y, list_w() as u32, (list_bottom() - LIST_Y) as u32);
+        let area = Rect::new(list_x(), list_y(), list_w() as u32, (path_y() + 1 - list_y()) as u32);
         ui::fill_rect(c, area, paper);
         if self.entries.iter().all(|e| e.parent) {
             // Nothing but ".." (or nothing at all): say so on the row below it.
@@ -768,29 +1264,65 @@ impl LauncherApp for Files {
             let row = if self.entries.is_empty() { 0 } else { 1 };
             fs.draw_text(c, area.x() + 20, widgets::text_origin(area.y() + row * grid::ROW_H, grid::ROW_H), &msg, faint);
         }
-        for (n, e) in self.entries.iter().enumerate().skip(self.scroll).take(visible()) {
-            let y = LIST_Y + (n - self.scroll) as i32 * grid::ROW_H;
-            let row = Rect::new(LIST_X, y, list_w() as u32, grid::ROW_H as u32);
-            let sel = n == self.cursor;
+        // The folder a drag would drop into is lit, the button for the folder above too.
+        let drag = self.held.filter(|h| h.active && !h.outside);
+        let target = drag.map(|h| h.pos).or(self.over).and_then(|(x, y)| {
+            if self.up_button().is_some_and(|b| contains(b, x, y)) {
+                return Some(None);
+            }
+            self.row_at(x, y).filter(|&i| self.entries[i].is_dir && !(drag.is_some() && self.is_selected(i))).map(Some)
+        });
+        let per = self.per_row();
+        for (n, e) in self.entries.iter().enumerate().skip(self.scroll * per).take(self.shown_rows() * per) {
+            let row = self.cell(n);
+            let sel = self.is_selected(n) || target == Some(Some(n));
+            if self.view == View::Icons {
+                let col = if e.name.starts_with('.') { faint } else { ink };
+                home::draw_file_tile(c, assets, fs, tm, &e.name, e.is_dir.then_some(e.icon), (row.x() + 2, row.y(), row.width() as i32 - 4), sel, col);
+                continue;
+            }
             if sel {
                 widgets::draw_row_plate(c, tm, row);
             } else if Some(n) == self.hover {
                 ui::fill_rect(c, row, soft);
             }
             let fg = if sel { widgets::selection(tm).fg } else if e.name.starts_with('.') && !e.parent { faint } else { ink };
-            // Folder marker: a filled square for folders, none for files.
+            // A small folder, or a small page with its corner cut.
             if e.is_dir {
-                ui::fill_rect(c, Rect::new(row.x() + 6, row.y() + 5, 8, 6), fg);
+                home::draw_folder_glyph(c, row.x() + 5, row.y() + 3, fg);
+            } else {
+                let (x, y) = (row.x() + 6, row.y() + 3);
+                for (dx, dy, w, h) in [(0, 0, 6, 1), (0, 0, 1, 10), (0, 9, 8, 1), (7, 2, 1, 8), (6, 1, 1, 1), (5, 0, 1, 3), (5, 2, 3, 1)] {
+                    ui::fill_rect(c, Rect::new(x + dx, y + dy, w, h), fg);
+                }
             }
             let size = if e.is_dir { String::new() } else { format_size(e.size) };
             let sw = fs.measure_text(&size);
-            let name = chrome::fit_text(fs, &e.name, list_w() - 22 - sw - 12);
+            // Name, date, size: the date and the size each in a column of their own.
+            let date = e.modified.map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d").to_string()).unwrap_or_default();
+            let date_x = row.right() - 6 - fs.measure_text("1023 MB") - 12 - fs.measure_text("2026-12-22");
+            let name = chrome::fit_text(fs, &e.name, date_x - row.x() - 28);
             let ty = widgets::text_origin(row.y(), row.height() as i32);
             fs.draw_text(c, row.x() + 20, ty, &name, fg);
+            fs.draw_text(c, date_x, ty, &date, if sel { fg } else { faint });
             fs.draw_text(c, row.right() - sw - 6, ty, &size, if sel { fg } else { faint });
             widgets::draw_row_rule(c, tm, row);
         }
         ui::draw_rect(c, area, line);
+        if target == Some(None) {
+            if let Some(b) = self.up_button() {
+                ui::draw_rect(c, b, ink);
+            }
+        }
+        if let Some(b) = self.band.as_ref().filter(|b| b.moved) {
+            let dy = self.scroll as i32 * self.row_h();
+            let a = self.area();
+            let x0 = b.start.0.min(b.pos.0).clamp(a.x(), a.right() - 1);
+            let x1 = b.start.0.max(b.pos.0).clamp(a.x(), a.right() - 1);
+            let y0 = (b.start.1.min(b.pos.1) - dy).clamp(a.y(), a.bottom() - 1);
+            let y1 = (b.start.1.max(b.pos.1) - dy).clamp(a.y(), a.bottom() - 1);
+            ui::draw_rect(c, Rect::new(x0, y0, (x1 - x0 + 1) as u32, (y1 - y0 + 1) as u32), ink);
+        }
         self.scrollbar().draw(c, tm, if self.sb_drag { Some(SbPart::Thumb) } else { None });
         if let Some(i) = &self.info {
             draw_info(c, ctx, i);
@@ -798,7 +1330,48 @@ impl LauncherApp for Files {
         if let Some(d) = &self.modal {
             d.draw(c, fs, tm);
         }
+        if let Some(h) = drag {
+            draw_drag_tag(c, fs, tm, h.pos, &self.dragged());
+        }
     }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Move `files` into `dir` and say what happened (nothing is ever written over).
+pub fn move_items(files: &[PathBuf], dir: &Path) -> String {
+    let (mut done, mut failed) = (0, None);
+    for f in files {
+        if f.parent() == Some(dir) {
+            continue;
+        }
+        match fileops::move_to(f, dir) {
+            Ok(_) => done += 1,
+            Err(e) => failed = Some(e),
+        }
+    }
+    crate::launcher::i18n::tr_s(&match (failed, files) {
+        (Some(e), _) => e,
+        (None, _) if done == 0 => "It is already here".to_string(),
+        (None, [one]) => format!("Moved \"{}\" into \"{}\"", file_name(one), file_name(dir)),
+        (None, _) => format!("Moved {done} items into \"{}\"", file_name(dir)),
+    })
+}
+
+/// What is being dragged, in a small label by the pointer.
+pub fn draw_drag_tag(c: &mut Canvas, fs: &crate::font::FontSystem, tm: &crate::theme::ThemeManager, at: (i32, i32), files: &[PathBuf]) {
+    let text = match files {
+        [] => return,
+        [one] => chrome::fit_text(fs, &file_name(one), 120),
+        _ => crate::launcher::i18n::tr_s(&format!("{} items", files.len())),
+    };
+    let r = Rect::new(at.0 + 8, at.1 + 6, fs.measure_text(&text) as u32 + 8, grid::ROW_H as u32);
+    let sel = widgets::selection(tm);
+    widgets::draw_row_plate(c, tm, r);
+    ui::draw_rect(c, r, tm.get_color("foreground"));
+    fs.draw_text(c, r.x() + 4, widgets::text_origin(r.y(), grid::ROW_H), &text, sel.fg);
 }
 
 /// The Info card: a panel with the name as its title and label / value rows; the location wraps
@@ -856,9 +1429,20 @@ fn wrap_chars(fs: &crate::font::FontSystem, s: &str, w: i32, max: usize) -> Vec<
     out
 }
 
-/// "Edit in Paint" / "Open With > Paint" only exist when the Paint app is registered.
+/// The apps "Open With" lists, in order. The ones after Music only when they are registered.
+fn open_with_apps() -> Vec<&'static str> {
+    let mut v = vec!["Text Editor", "Images", "Sheet", "Music"];
+    v.extend(["Paint", "Stacks", "Graph"].into_iter().filter(|n| registered(n)));
+    v
+}
+
+fn registered(name: &str) -> bool {
+    crate::launcher::apps::REGISTRY.iter().any(|d| d.name == name)
+}
+
+/// "Edit in Paint" only exists when the Paint app is registered.
 pub fn paint_installed() -> bool {
-    crate::launcher::apps::REGISTRY.iter().any(|d| d.name == "Paint")
+    registered("Paint")
 }
 
 #[cfg(test)]
@@ -866,7 +1450,7 @@ mod tests {
     use super::*;
 
     fn e(name: &str, dir: bool) -> Entry {
-        Entry { name: name.into(), is_dir: dir, size: 0, parent: false }
+        Entry { name: name.into(), is_dir: dir, size: 0, parent: false, modified: None, icon: "icons/Folder" }
     }
 
     #[test]
@@ -883,7 +1467,7 @@ mod tests {
     #[test]
     fn folders_sort_before_files_case_insensitively() {
         let mut v = vec![e("b.txt", false), e("Zed", true), e("a.txt", false), e("apple", true)];
-        v.push(Entry { name: "..".into(), is_dir: true, size: 0, parent: true });
+        v.push(Entry::up());
         sort_entries(&mut v);
         let names: Vec<_> = v.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["..", "apple", "Zed", "a.txt", "b.txt"]);
@@ -1042,7 +1626,7 @@ mod tests {
         std::fs::write(base.join("work/a.txt"), "A").unwrap();
         f.reload(None);
         select(&mut f, "a.txt");
-        assert!(f.restorable().is_none(), "nothing to restore outside the Trash");
+        assert!(f.restorable().is_empty(), "nothing to restore outside the Trash");
         assert!(!f.menu().iter().any(|m| m.id == "restore" || m.id == "empty"));
         f.ask_delete();
         f.modal_key(Keycode::Right);
@@ -1154,11 +1738,11 @@ mod tests {
     #[test]
     fn enter_opens_by_type_and_explains_what_it_cannot_open() {
         let (base, mut f) = sandbox("open");
-        for n in ["n.txt", "p.png", "t.csv", "s.mp3", "x.bin", "README"] {
+        for n in ["n.txt", "p.png", "t.csv", "s.mp3", "g.graph", "x.bin", "README"] {
             std::fs::write(base.join("work").join(n), "x").unwrap();
         }
         f.reload(None);
-        for n in ["n.txt", "p.png", "t.csv", "s.mp3"] {
+        for n in ["n.txt", "p.png", "t.csv", "s.mp3", "g.graph"] {
             select(&mut f, n);
             assert_eq!(f.open(), AppAction::Open { app: None, path: base.join("work").join(n) }, "{n}");
         }
@@ -1172,6 +1756,14 @@ mod tests {
         f.modal_key(Keycode::Down); // Images
         let a = f.modal_key(Keycode::Return);
         assert_eq!(a, AppAction::Open { app: Some("Images".into()), path: base.join("work/x.bin") });
+        // The row chosen is the app opened, down to the last one.
+        select(&mut f, "t.csv");
+        f.ask_open_with();
+        for _ in 1..open_with_apps().len() {
+            f.modal_key(Keycode::Down);
+        }
+        let a = f.modal_key(Keycode::Return);
+        assert_eq!(a, AppAction::Open { app: Some("Graph".into()), path: base.join("work/t.csv") });
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1201,6 +1793,129 @@ mod tests {
         std::fs::write(base.join("work").join(&long), "x").unwrap();
         f.reload(None);
         assert_eq!(f.entries[1].name, long);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn icons_move_in_four_directions_and_the_view_is_kept() {
+        let (base, _) = sandbox("icons");
+        for i in 0..10 {
+            std::fs::write(base.join("work").join(format!("f{i}.txt")), "x").unwrap();
+        }
+        let file = base.join("data/files-view");
+        assert_eq!(load_view(&file), View::Icons, "icons unless the list was chosen");
+        let mut f = Files::new(base.join("work"));
+        f.view_file = Some(file.clone());
+        f.set_view(View::Icons);
+        assert!(f.entries.iter().all(|e| !e.parent), "no .. among the icons");
+        let per = f.per_row();
+        assert_eq!((per, f.rows(), f.shown_rows()), (4, 3, 3), "the Cardputer Zero's screen");
+        f.move_cursor(1);
+        f.move_row(1);
+        assert_eq!(f.cursor, 5);
+        f.move_row(1);
+        assert_eq!(f.cursor, 9);
+        f.move_row(1);
+        assert_eq!(f.cursor, 9, "the last row is the end");
+        // What is drawn in a cell is what a click there hits.
+        for i in 0..10 {
+            let r = f.cell(i);
+            assert_eq!(f.row_at(r.x() + 36, r.y() + 20), Some(i));
+        }
+        f.set_view(View::List);
+        assert_eq!(f.entries[f.cursor].name, "f9.txt", "the selection stays");
+        assert_eq!(load_view(&file), View::List);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn what_changes_in_the_folder_shows_by_itself() {
+        let fs = crate::font::FontSystem::new();
+        let tm = crate::theme::ThemeManager::new(crate::theme::Theme::load_from_yaml("assets/themes/theme-paper.yaml").unwrap());
+        let sys = crate::system::mock::MockBackend::new();
+        let ctx = Ctx { fs: &fs, tm: &tm, sys: &sys, now: chrono::Local::now() };
+        let (base, mut f) = sandbox("watch");
+        std::fs::write(base.join("work/b.txt"), "x").unwrap();
+        f.reload(Some("b.txt"));
+        std::fs::write(base.join("work/a.txt"), "x").unwrap();
+        // As if read long ago (a file system may keep whole seconds only).
+        f.stamp = Some(SystemTime::UNIX_EPOCH);
+        assert!(!f.tick(&ctx), "not on every frame");
+        f.looked = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+        assert!(f.tick(&ctx));
+        assert_eq!(f.entries.len(), 3);
+        assert_eq!(f.entries[f.cursor].name, "b.txt", "the selection stays on its file");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn several_are_selected_and_cut_pasted_and_trashed_together() {
+        let (base, mut f) = sandbox("many");
+        for n in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(base.join("work").join(n), n).unwrap();
+        }
+        std::fs::create_dir(base.join("work/sub")).unwrap();
+        f.reload(None);
+        select(&mut f, "a.txt");
+        f.move_cursor(0);
+        let (tm, fs, sys) = (crate::theme::ThemeManager::new(crate::theme::Theme::load_from_yaml("assets/themes/theme-black.yaml").unwrap()), crate::font::FontSystem::new(), crate::system::mock::MockBackend::new());
+        let ctx = Ctx { fs: &fs, tm: &tm, sys: &sys, now: crate::rt::now() };
+        f.key(Keycode::Down, Mod::LSHIFTMOD, false, &ctx);
+        assert_eq!(f.selection().len(), 2);
+        assert!(f.selected().is_none(), "Rename and Info are for one item");
+        f.copy_or_cut(true);
+        select(&mut f, "sub");
+        f.marked = None;
+        f.open();
+        f.paste();
+        assert!(base.join("work/sub/a.txt").exists() && base.join("work/sub/b.txt").exists() && !base.join("work/a.txt").exists());
+        f.select_all();
+        f.ask_delete();
+        f.modal_key(Keycode::Right);
+        f.modal_key(Keycode::Return);
+        assert!(!base.join("work/sub/a.txt").exists() && base.join("Trash/files/b.txt").exists());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_drag_onto_a_folder_moves_the_selection_there() {
+        let (base, mut f) = sandbox("drag");
+        for n in ["a.txt", "b.txt"] {
+            std::fs::write(base.join("work").join(n), n).unwrap();
+        }
+        std::fs::create_dir(base.join("work/sub")).unwrap();
+        f.reload(None);
+        let (tm, fs, sys) = (crate::theme::ThemeManager::new(crate::theme::Theme::load_from_yaml("assets/themes/theme-black.yaml").unwrap()), crate::font::FontSystem::new(), crate::system::mock::MockBackend::new());
+        let ctx = Ctx { fs: &fs, tm: &tm, sys: &sys, now: crate::rt::now() };
+        let mid = |f: &Files, n: &str| {
+            let r = f.cell(f.entries.iter().position(|e| e.name == n).unwrap());
+            (r.x() + 30, r.y() + 4)
+        };
+        f.select_all();
+        f.marked.as_mut().unwrap().remove("sub");
+        let ((x, y), (tx, ty)) = (mid(&f, "a.txt"), mid(&f, "sub"));
+        f.pointer(PointerEvent::Down { x, y, button: 0, clicks: 1 }, &ctx);
+        f.pointer(PointerEvent::Drag { x: tx, y: ty, dx: 0, dy: 0 }, &ctx);
+        assert_eq!(f.dragged().len(), 2);
+        f.pointer(PointerEvent::Up { x: tx, y: ty, button: 0 }, &ctx);
+        assert!(base.join("work/sub/a.txt").exists() && base.join("work/sub/b.txt").exists());
+        // Ctrl-click adds and takes away; a press on empty space lets go of everything.
+        let (x, y) = mid(&f, "sub");
+        f.click_mods(true, false);
+        f.pointer(PointerEvent::Down { x, y, button: 0, clicks: 1 }, &ctx);
+        assert!(f.selection().is_empty(), "it was the selected one");
+        f.pointer(PointerEvent::Down { x, y: f.area().bottom() - 1, button: 0, clicks: 1 }, &ctx);
+        f.pointer(PointerEvent::Drag { x: x + 20, y: f.area().y(), dx: 0, dy: 0 }, &ctx);
+        assert_eq!(f.selection().len(), 1, "the band reaches the folder");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn the_window_is_named_after_the_folder() {
+        let (base, mut f) = sandbox("title");
+        assert_eq!(f.window_title(), "work");
+        f.dir = PathBuf::from("/");
+        assert_eq!(f.window_title(), "/");
         let _ = std::fs::remove_dir_all(&base);
     }
 

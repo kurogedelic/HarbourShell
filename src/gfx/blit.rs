@@ -37,6 +37,24 @@ fn blit_unscaled<S: Source + ?Sized>(dst: &mut Surface, clip: Rect, src: &S, src
     }
 }
 
+/// Halve the brightness of `dst` under every pixel of `mask` that has any alpha: black at 50%.
+/// `mask` is stretched over `dst_rect` (nearest neighbour).
+pub fn shade<S: Source + ?Sized>(dst: &mut Surface, clip: Rect, mask: &S, dst_rect: Rect) {
+    let Some(vis) = dst_rect.intersection(clip) else { return };
+    let (w, h) = (dst_rect.width() as i32, dst_rect.height() as i32);
+    for y in vis.top()..vis.bottom() {
+        let sy = (y - dst_rect.y()) * mask.height() as i32 / h;
+        for x in vis.left()..vis.right() {
+            let sx = (x - dst_rect.x()) * mask.width() as i32 / w;
+            if mask.rgba(sx, sy).a != 0 {
+                if let Some(v) = dst.get(x, y) {
+                    dst.put(x, y, (v >> 1) & 0x7BEF);
+                }
+            }
+        }
+    }
+}
+
 /// Nearest-neighbour stepping in 16.16 fixed point, sampling at the pixel centre:
 /// the source index (0-based, relative to the source start) for destination pixel `i`.
 fn step(src_len: i64, dst_len: i64, i: i64) -> i64 {

@@ -6,7 +6,7 @@ This applies to the author's own artwork in this repository: the app icons, stat
 and parts, the boot splash, the 7-segment atlases, the Cavs font, the theme screenshots, and the generated tables
 derived from them (src/generated/statusbar.rs):
 
-  assets/images/ and the images in apps/ (each app's icon.png and res/) (except where THIRD_PARTY.md says
+  assets/images/ and the images in apps/ (each app's icon.png, icons/ and res/) (except where THIRD_PARTY.md says
   otherwise), assets/atlas/, assets/fonts/Cavs.fnt, docs/screenshots/
 
 Only the finished assets are published. You may use them unchanged as part of Harbour Shell (running,

@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sdl2::event::Event;
+use harbour_shell::launcher::apps::files::{draw_drag_tag, move_items};
 use harbour_shell::keys::{Keycode, Mod};
 use harbour_shell::gfx::Color;
 use sdl2::pixels::PixelFormatEnum;
@@ -420,13 +421,15 @@ fn main() -> Result<(), String> {
     let cfg = Arc::new(Mutex::new(Config::load(config::default_path())));
     fs.display_cavs = true; // the title face is always Chicago (the Display setting was removed)
     harbour_shell::launcher::i18n::set(harbour_shell::launcher::i18n::Lang::from_index(cfg.lock().map(|c| c.get_int("harbour_lang", 0)).unwrap_or(0)));
-    let theme_for = |cfg: &Arc<Mutex<Config>>| -> String {
-        std::env::var("HARBOUR_THEME").unwrap_or_else(|_| {
-            let (i, inv) = cfg.lock().map(|c| (c.get_int("harbour_theme", 0), c.get_int("harbour_theme_invert", 0) == 1)).unwrap_or((0, false));
-            harbour_shell::launcher::settings::theme_path(i, inv)
-        })
+    let theme_for = |cfg: &Arc<Mutex<Config>>| -> Result<Theme, String> {
+        let c = cfg.lock().map_err(|_| "config".to_string())?;
+        harbour_shell::launcher::settings::apply_icon_colour(&c);
+        match std::env::var("HARBOUR_THEME") {
+            Ok(path) => Theme::load_from_yaml(&path),
+            Err(_) => harbour_shell::launcher::settings::load_theme(&c),
+        }
     };
-    let mut tm = ThemeManager::new(Theme::load_from_yaml(&theme_for(&cfg))?);
+    let mut tm = ThemeManager::new(theme_for(&cfg)?);
     // Harbour's data folder (the IME and the Agent already live here). The Text Editor's note pointer
     // used to be in ~/.local/share/harbour-os: it is still read from there when the new one is missing.
     let legacy_data = home_dir().join(".local/share/harbour-os");
@@ -492,6 +495,7 @@ fn main() -> Result<(), String> {
     let mut apps = load_apps(&app_dir, &order_path);
     let mut home = Home::new(Vec::new());
     home.set_folders_path(order_path.parent().map(Path::to_path_buf).unwrap_or_default().join("folders.json"));
+    home.set_desk_layout_path(order_path.parent().map(Path::to_path_buf).unwrap_or_default().join("desk_layout.json"));
     home.set_recent_path(order_path.parent().map(Path::to_path_buf).unwrap_or_default().join("recent.txt"));
     rebuild_home(&mut home, &apps, &mut assets, &cfg);
     if cfg.lock().map(|c| c.get_int("harbour_view", 0)).unwrap_or(0) == 1 {
@@ -555,9 +559,21 @@ fn main() -> Result<(), String> {
     let mut agent_prog: f32 = 0.0;
     let mut agent_prog_t = Instant::now();
     let mut home_toggle_due: Option<Instant> = None;
+    // A single Tab in an app (not on a desk): the app-name menu opens once it is clear no second Tab follows.
+    let mut menu_due: Option<Instant> = None;
+    // The desk strip's menus as last drawn: the app name's span, then each heading's (with its items).
+    let mut strip_menus: Vec<((i32, i32), Option<Vec<harbour_shell::launcher::widgets::MenuItem>>)> = Vec::new();
+    // This Tab went down on an open menu (and closed it): its release must not open the menu again.
+    let mut tab_closed_menu = false;
     let mut pending_launch: Option<Target> = None;
     // Single-instance key for the next desk window (`builtin:graph`, `folder:Games`, …).
     let mut pending_desk_key: Option<String> = None;
+    // The desk folder (Home on a desk shows its files and folders after the apps): rescanned when
+    // the folder's modification time changes, looked at once a second.
+    let desk_dir: PathBuf = std::env::var_os("HARBOUR_DESKTOP").map(PathBuf::from).unwrap_or_else(|| fileops::user_dir(fileops::UserDir::Desktop));
+    let mut desk_stamp: Option<std::time::SystemTime> = None;
+    let mut desk_scan_at = Instant::now() - Duration::from_secs(60);
+    let mut desk_force_scan = false;
     let mut inject: Vec<Input> = Vec::new();
     let mut deferred: Vec<Input> = Vec::new();
     // Mouse pointer: shown while the mouse moves, hidden after a few idle seconds
@@ -587,6 +603,8 @@ fn main() -> Result<(), String> {
     let mut hold_gauge: Option<(&'static str, f32)>;
     let mut mouse_ev: Option<SettingsEvent> = None;
     let mut left_held = false;
+    // Cmd / Ctrl and Shift as the keyboard holds them now (clicks on the desk add to the selection).
+    let (mut mod_toggle, mut mod_shift) = (false, false);
     let mut unlock = 0.0f32; // scroll-to-unlock progress 0..1
     let mut unlock_at = Instant::now();
     let mut last_sec = 99u32;
@@ -650,6 +668,7 @@ fn main() -> Result<(), String> {
     let mut dcur = (SCREEN_W as i32 / 2, SCREEN_H as i32 / 2);
 
     'main: loop {
+        harbour_shell::launcher::desk::set_border(if tm.relief().is_some() { harbour_shell::launcher::desk::RAISED_BORDER } else { 1 });
         if TERMINATE.load(std::sync::atomic::Ordering::SeqCst) || harbour_shell::rt::quit_requested() {
             break 'main;
         }
@@ -754,6 +773,8 @@ fn main() -> Result<(), String> {
                         ("screen", scr),
                         ("agent", b(agent_open).to_string()),
                         ("menu", b(app_menu.is_some()).to_string()),
+                        ("menu_at", app_menu.as_ref().and_then(|m| m.origin).map_or("none".to_string(), |(x, y)| format!("{x}x{y}"))),
+                        ("sel", if matches!(screen, Screen::Home) { home.marked_count().to_string() } else { "0".to_string() }),
                         ("modal", b(home_modal.is_some() || save_panel.is_some() || unsaved.is_some()).to_string()),
                         ("locked", b(locked).to_string()),
                         ("zoom", b(zoom.is_some()).to_string()),
@@ -784,11 +805,12 @@ fn main() -> Result<(), String> {
                 ScriptStep::Input(v) => inputs.extend(v),
                 ScriptStep::Theme(i, invert) => {
                     if let Ok(mut c) = cfg.lock() {
+                        c.set_int("harbour_appearance", harbour_shell::launcher::settings::CLASSIC);
                         c.set_int("harbour_theme", i.clamp(0, harbour_shell::launcher::settings::THEMES.len() as i64 - 1));
                         c.set_int("harbour_theme_invert", invert as i64);
                         let _ = c.save();
                     }
-                    match Theme::load_from_yaml(&theme_for(&cfg)) {
+                    match theme_for(&cfg) {
                         Ok(t) => tm = ThemeManager::new(t),
                         Err(e) => eprintln!("script: theme: {e}"),
                     }
@@ -1206,6 +1228,17 @@ fn main() -> Result<(), String> {
             let key = |k: Keycode| Input::Key { key: k, mods: Mod::NOMOD, repeat: false };
             let mut expanded: Vec<Input> = Vec::with_capacity(inputs.len());
             for input in inputs {
+                match &input {
+                    Input::Key { key, .. } | Input::KeyUp { key } => {
+                        let down = matches!(input, Input::Key { .. });
+                        match *key {
+                            Keycode::LCtrl | Keycode::RCtrl | Keycode::LGui | Keycode::RGui => mod_toggle = down,
+                            Keycode::LShift | Keycode::RShift => mod_shift = down,
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
                 match input {
                     Input::MouseMove { dx, dy } => {
                         last_mouse_move = Instant::now();
@@ -1237,7 +1270,27 @@ fn main() -> Result<(), String> {
                                 let ev = if left_held { PointerEvent::Drag { x: cursor.0, y: cursor.1, dx, dy } }
                                     else { PointerEvent::Move { x: cursor.0, y: cursor.1 } };
                                 let action = a.pointer(ev, &ctx);
+                                // Files dragged out of their window: the desk takes the drop.
+                                let out = !a.dragged().is_empty() && desk.as_ref().is_some_and(|d| d.focused().is_some() && d.hit(dcur.0, dcur.1) != d.focused());
+                                if out {
+                                    a.drag_outside();
+                                }
                                 apply_app_action(action, &mut screen, &workdir, &shared, &mut toast);
+                            }
+                        }
+                        if let Some(d) = desk.as_mut() {
+                            // The window files are held over lights the folder they would go into.
+                            let carried = match &screen {
+                                Screen::App(a) => !a.dragged().is_empty(),
+                                Screen::Home => !home.dragged_files().is_empty(),
+                                _ => false,
+                            };
+                            let over = d.hit(dcur.0, dcur.1).filter(|_| carried);
+                            for w in d.windows_mut() {
+                                if let Some(Screen::App(a)) = w.slot.as_mut() {
+                                    let at = (over == Some(w.id)).then(|| (dcur.0 - w.rect.x(), dcur.1 - w.rect.y()));
+                                    harbour_shell::grid::with_surface((w.rect.width() as i32, w.rect.height() as i32), || a.drag_over(at));
+                                }
                             }
                         }
                         if let Some(m) = &mut app_menu {
@@ -1298,7 +1351,18 @@ fn main() -> Result<(), String> {
                             app_menu = Some(m);
                             continue;
                         }
-                        if button == 0 && app_menu.is_none() && cursor.1 < chrome::BAR_H && cursor.0 < 150 {
+                        if button == 0 && app_menu.is_none() && !agent_open && desk.is_some() && cursor.1 < chrome::BAR_H {
+                            if let Some(((x0, _), items)) = strip_menus.iter().find(|((a, b), _)| (*a..*b).contains(&cursor.0)).cloned() {
+                                let mut m = match items {
+                                    Some(items) => harbour_shell::launcher::widgets::AppMenu::plain(items),
+                                    None => app_name_menu(),
+                                };
+                                m.origin = Some((x0.max(0), chrome::BAR_H));
+                                app_menu = Some(m);
+                                continue;
+                            }
+                        }
+                        if button == 0 && app_menu.is_none() && cursor.1 < chrome::BAR_H && cursor.0 < 150 && strip_menus.is_empty() {
                             let mut m = open_menu(&screen, &home, agent_open.then(|| agent.as_deref()).flatten());
                             // On a desk the menu opens where the strip was clicked.
                             if desk.is_some() {
@@ -1315,12 +1379,26 @@ fn main() -> Result<(), String> {
                             }
                             continue;
                         }
+                        if let Screen::App(a) = &mut screen {
+                            a.click_mods(mod_toggle, mod_shift);
+                        }
                         match button {
                             0 => match &mut screen {
                                 Screen::Home => {
                                     if let Some(i) = home.hit(cursor.0, cursor.1) {
                                         let double = is_double_click(last_click, i, cursor.0, cursor.1);
-                                        home.select(i);
+                                        if desk.is_some() && (mod_toggle || mod_shift) {
+                                            // Add to / take from the selection; no drag, no double click.
+                                            home.click_mod(i, mod_toggle, mod_shift && !mod_toggle);
+                                            last_click = None;
+                                            dirty = true;
+                                            continue;
+                                        }
+                                        if home.is_marked(i) {
+                                            home.select_keep(i);
+                                        } else {
+                                            home.select(i);
+                                        }
                                         left_held = true;
                                         home.press(i, cursor.0, cursor.1);
                                         if double {
@@ -1331,6 +1409,9 @@ fn main() -> Result<(), String> {
                                         }
                                     } else if home.sb_press(cursor.0, cursor.1) {
                                         left_held = true;
+                                    } else if desk.is_some() && home.band_press(cursor.0, cursor.1, mod_toggle || mod_shift) {
+                                        left_held = true;
+                                        dirty = true;
                                     }
                                 }
                                 Screen::Calculator => {
@@ -1381,7 +1462,11 @@ fn main() -> Result<(), String> {
                                         expanded.push(Input::KeyUp { key: Keycode::Escape });
                                     } else {
                                         if let Some(i) = hit {
-                                            home.select(i);
+                                            if home.is_marked(i) {
+                                                home.select_keep(i);
+                                            } else {
+                                                home.select(i);
+                                            }
                                         }
                                         let items = home.context_entries(hit.is_some()).into_iter().map(|(id, l)| MenuItem::new(id, l)).collect();
                                         app_menu = Some(AppMenu::context(items, px, py));
@@ -1390,13 +1475,13 @@ fn main() -> Result<(), String> {
                                     let ctx = Ctx { fs: &fs, tm: &tm, sys: sys.as_ref(), now: harbour_shell::rt::now() };
                                     app_menu = Some(match a.context_menu(px, py, &ctx).filter(|v| !v.is_empty()) {
                                         Some(items) => AppMenu::context(items, px, py),
-                                        None => open_menu(&screen, &home, None),
+                                        None => menu_at_pointer(open_menu(&screen, &home, None), desk.is_some(), px, py),
                                     });
                                 } else if matches!(screen, Screen::Editor) {
                                     let items = vec![MenuItem::new("save", "Save"), MenuItem::new("saveas", "Save As..."), MenuItem::new("undo", "Undo")];
                                     app_menu = Some(AppMenu::context(items, px, py));
                                 } else {
-                                    app_menu = Some(open_menu(&screen, &home, None));
+                                    app_menu = Some(menu_at_pointer(open_menu(&screen, &home, None), desk.is_some(), px, py));
                                 }
                             }
                             _ => {}
@@ -1415,10 +1500,52 @@ fn main() -> Result<(), String> {
                         }
                         if button == 0 {
                             left_held = false;
-                            if matches!(screen, Screen::Home) && zoom.is_none() {
-                                if home.release(cursor.0, cursor.1) == DragEnd::Moved {
+                            // Files let go over another window, or the desk.
+                            if let Some(d) = desk.as_mut() {
+                                let files = match &screen {
+                                    Screen::App(a) if d.hit(dcur.0, dcur.1) != d.focused() => a.dragged(),
+                                    Screen::Home if d.hit(dcur.0, dcur.1).is_some() => home.dragged_files(),
+                                    _ => Vec::new(),
+                                };
+                                if !files.is_empty() {
+                                    let dir = match d.hit(dcur.0, dcur.1) {
+                                        Some(id) => d.get_mut(id).and_then(|w| {
+                                            let (at, size) = ((dcur.0 - w.rect.x(), dcur.1 - w.rect.y()), (w.rect.width() as i32, w.rect.height() as i32));
+                                            match w.slot.as_mut() {
+                                                Some(Screen::App(a)) => harbour_shell::grid::with_surface(size, || {
+                                                    a.drag_over(None);
+                                                    a.drop_dir(at.0, at.1)
+                                                }),
+                                                _ => None,
+                                            }
+                                        }),
+                                        None => Some(harbour_shell::grid::with_surface(d.size, || home.folder_at(dcur.0, dcur.1)).unwrap_or_else(|| desk_dir.clone())),
+                                    };
+                                    match &mut screen {
+                                        Screen::App(a) => a.drag_end(),
+                                        _ => home.cancel_drag(),
+                                    }
+                                    if let Some(dir) = dir {
+                                        toast = Some(Toast { text: move_items(&files, &dir), fraction: None, until: Instant::now() + Duration::from_secs(3) });
+                                        desk_force_scan = true;
+                                    }
                                     dirty = true;
+                                    continue;
                                 }
+                            }
+                            if matches!(screen, Screen::Home) && zoom.is_none() {
+                                match home.release(cursor.0, cursor.1) {
+                                    DragEnd::Moved => dirty = true,
+                                    // Files dropped on a folder of the desk folder.
+                                    DragEnd::FilesInto { dir, files } => {
+                                        let text = move_items(&files, &dir);
+                                        toast = Some(Toast { text, fraction: None, until: Instant::now() + Duration::from_secs(3) });
+                                        desk_force_scan = true;
+                                        dirty = true;
+                                    }
+                                    _ => {}
+                                }
+                                dirty = true; // the selection may have changed
                             }
                             if let Screen::Settings(st) = &mut screen {
                                 mouse_ev = Some(st.release(cursor.0, cursor.1));
@@ -1522,7 +1649,10 @@ fn main() -> Result<(), String> {
             // Tab: a short press switches the home view; holding it locks / unlocks. Ctrl+Tab and
             // Alt+Tab are chords (menu / Agent): they start neither a tap nor a long press.
             match &input {
-                Input::Key { key, mods, repeat: false } if *key == Keycode::Tab => tab.down(Instant::now(), mods.intersects(CHORD_MODS)),
+                Input::Key { key, mods, repeat: false } if *key == Keycode::Tab => {
+                    tab_closed_menu = app_menu.is_some();
+                    tab.down(Instant::now(), mods.intersects(CHORD_MODS))
+                }
                 // Holding Tab is the lock gesture: its auto-repeat must not step through an app's tabs
                 // meanwhile. Only the Terminal and the Text Editor get repeated Tabs.
                 Input::Key { key, mods, repeat: true } if *key == Keycode::Tab && !mods.intersects(CHORD_MODS) && !matches!(screen, Screen::Terminal(_) | Screen::Editor) => continue,
@@ -1537,6 +1667,7 @@ fn main() -> Result<(), String> {
                     }
                     if *key == Keycode::Tab {
                         let now = Instant::now();
+                        let swallow = std::mem::take(&mut tab_closed_menu);
                         let free = !locked && zoom.is_none() && app_menu.is_none() && save_panel.is_none() && unsaved.is_none() && home_modal.is_none();
                         // Tab Tab opens (or closes) the Agent. Where Tab belongs to the screen in front
                         // (Terminal, Text Editor, text fields, tab bars) a double Tab is just two Tabs:
@@ -1546,7 +1677,11 @@ fn main() -> Result<(), String> {
                         match tab.up(now, gesture) {
                             TabUp::Double => {
                                 home_toggle_due = None;
+                                menu_due = None;
                                 toggle_agent(&mut agent_open, &mut agent, &cfg, &mut toast);
+                            }
+                            TabUp::Single if free && !swallow && desk.is_none() && !agent_open && !matches!(screen, Screen::Home) && !screen_uses_tab(&screen) => {
+                                menu_due = Some(if agent_on { now + DoubleTap::WINDOW } else { now });
                             }
                             TabUp::Single if free && matches!(screen, Screen::Home) && !agent_open => {
                                 // With the Agent off there is no double tap to wait for.
@@ -1663,7 +1798,7 @@ fn main() -> Result<(), String> {
                                     .parent()
                                     .map(|d| std::fs::create_dir_all(d))
                                     .unwrap_or(Ok(()))
-                                    .and_then(|_| std::fs::write(&path, editor.text_for_save()));
+                                    .and_then(|_| fileops::save_file(&path, editor.text_for_save().as_bytes()));
                                 match written {
                                     Ok(()) => {
                                         note_path = path;
@@ -1923,6 +2058,7 @@ fn main() -> Result<(), String> {
                                 match id.as_str() {
                                     "hf_open" => match home.handle_key(Keycode::Return) {
                                         HomeAction::Open(i) => open = Some(i),
+                                        HomeAction::OpenPath(p) => open_desk_path(p, &mut screen, &mut pending_desk_key),
                                         HomeAction::OpenFolder(i) => {
                                             pending_desk_key = home.folders.list.get(i).map(|f| format!("folder:{}", f.name));
                                             screen = Screen::App(Box::new(harbour_shell::launcher::folder_window::FolderWindow::new(&home, i)));
@@ -1930,6 +2066,27 @@ fn main() -> Result<(), String> {
                                         HomeAction::Zoom { from, to } => zoom = Some(Zoom { t: 0.0, from, to, pending: None }),
                                         _ => {}
                                     },
+                                    "hf_trash" => {
+                                        let paths = home.selected_paths();
+                                        if !paths.is_empty() {
+                                            let trash = fileops::trash_dir();
+                                            let (mut done, mut failed) = (0, None);
+                                            for p in &paths {
+                                                match trash.as_ref().ok_or_else(|| "No Trash folder".to_string()).and_then(|t| fileops::trash(p, t)) {
+                                                    Ok(_) => done += 1,
+                                                    Err(e) => failed = Some(e),
+                                                }
+                                            }
+                                            let text = match (failed, paths.as_slice()) {
+                                                (Some(e), _) => e,
+                                                (None, [one]) => format!("Moved \"{}\" to the Trash", one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                                                (None, _) => format!("Moved {done} items to the Trash"),
+                                            };
+                                            home.clear_marks();
+                                            toast = Some(Toast { text, fraction: None, until: Instant::now() + Duration::from_secs(3) });
+                                            desk_force_scan = true;
+                                        }
+                                    }
                                     "hf_out" => home.move_selected(harbour_shell::launcher::folders::Dest::Top),
                                     "hf_hide" => {
                                         if let Some(key) = home.items.get(home.selected).map(|i| i.key()) {
@@ -2046,6 +2203,7 @@ fn main() -> Result<(), String> {
                 Input::Key { key, mods, repeat: false } if key == Keycode::Tab && mods.intersects(Mod::LALTMOD | Mod::RALTMOD) => {
                     toggle_agent(&mut agent_open, &mut agent, &cfg, &mut toast);
                     home_toggle_due = None;
+                    menu_due = None;
                 }
                 Input::Key { key, mods, .. } if key == Keycode::Tab && mods.intersects(Mod::LALTMOD | Mod::RALTMOD) => {}
                 Input::Key { key, mods, repeat } if agent_open && agent.is_some() => {
@@ -2071,9 +2229,14 @@ fn main() -> Result<(), String> {
                         let action = if key == Keycode::Escape && action == AppAction::Quit && !a.esc_closes() { AppAction::None } else { action };
                         apply_app_action(action, &mut screen, &workdir, &shared, &mut toast);
                     }
+                    Screen::Home if key == Keycode::A && desk.is_some() && mods.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD | Mod::LGUIMOD | Mod::RGUIMOD) => {
+                        home.select_all();
+                        dirty = true;
+                    }
                     Screen::Home => {
                         match home.handle_key(key) {
                             HomeAction::Open(i) if !repeat => open = Some(i),
+                            HomeAction::OpenPath(p) if !repeat => open_desk_path(p, &mut screen, &mut pending_desk_key),
                             HomeAction::OpenFolder(i) if !repeat => {
                                 pending_desk_key = home.folders.list.get(i).map(|f| format!("folder:{}", f.name));
                                 screen = Screen::App(Box::new(harbour_shell::launcher::folder_window::FolderWindow::new(&home, i)));
@@ -2091,7 +2254,7 @@ fn main() -> Result<(), String> {
                         SettingsEvent::AgentChanged => agent = None,
                         SettingsEvent::ThemeChanged => {
                             fs.display_cavs = true; // the title face is always Chicago (the Display setting was removed)
-                            match Theme::load_from_yaml(&theme_for(&cfg)) {
+                            match theme_for(&cfg) {
                                 Ok(t) => tm = ThemeManager::new(t),
                                 Err(e) => toast = Some(Toast { text: format!("Theme: {e}"), fraction: None, until: Instant::now() + Duration::from_secs(3) }),
                             }
@@ -2225,8 +2388,29 @@ fn main() -> Result<(), String> {
             }
             dirty = true;
         }
+        // The desk folder's content: shown on the desk after the apps.
+        if desk.is_some() && (desk_force_scan || desk_scan_at.elapsed() >= Duration::from_secs(1)) {
+            desk_scan_at = Instant::now();
+            let stamp = std::fs::metadata(&desk_dir).and_then(|m| m.modified()).ok();
+            if desk_force_scan || stamp != desk_stamp {
+                desk_force_scan = false;
+                desk_stamp = stamp;
+                home.set_desk_files(harbour_shell::launcher::home::desk_items(&desk_dir, 200));
+                dirty = true;
+            }
+        }
         // A file another app wants opened ("Open With" in Files, Edit in Paint in Images...).
         let open_req = OPEN_REQ.lock().unwrap().take();
+        // A folder (Files > Open in New Window): its own window, or the one it already has.
+        let open_req = match open_req {
+            Some((None, path)) if path.is_dir() => {
+                desk_to_home(&mut desk, &mut fid, &mut screen, &mut prev_home);
+                open_desk_path(path, &mut screen, &mut pending_desk_key);
+                dirty = true;
+                None
+            }
+            r => r,
+        };
         if let Some((app, path)) = open_req {
             let name = app.or_else(|| fileops::open_kind(&path).map(|k| k.app_name().to_string()));
             let say = |t: String| Toast { text: t, fraction: None, until: Instant::now() + Duration::from_secs(3) };
@@ -2261,7 +2445,12 @@ fn main() -> Result<(), String> {
                                 prev_home = false;
                                 if let Screen::App(a) = &mut screen {
                                     match a.open_path(&path) {
-                                        Ok(()) => {}
+                                        // The window already open takes the size the new file asks for.
+                                        Ok(()) => {
+                                            if let (Some(size), Some(d), Some(f)) = (a.desk_size(), desk.as_mut(), fid) {
+                                                d.resize(f, size);
+                                            }
+                                        }
                                         Err(e) => toast = Some(say(format!("{n}: {e}"))),
                                     }
                                 }
@@ -2310,6 +2499,8 @@ fn main() -> Result<(), String> {
                     pending_desk_key = target_desk_key(&target);
                 }
                 match target {
+                    // Files and folders of the desk folder never come this way (HomeAction::OpenPath).
+                    Target::Path(_) => {}
                     Target::Builtin(Builtin::Settings) => {
                         screen = Screen::Settings(Box::new(Settings::new(
                             sys.clone(),
@@ -2411,6 +2602,15 @@ fn main() -> Result<(), String> {
                 }
             }
         }
+        if let Some(t) = menu_due {
+            if Instant::now() >= t {
+                menu_due = None;
+                if !matches!(screen, Screen::Home) && desk.is_none() && !agent_open && !locked && zoom.is_none() && app_menu.is_none() && !screen_uses_tab(&screen) {
+                    app_menu = Some(open_menu(&screen, &home, None));
+                    dirty = true;
+                }
+            }
+        }
         if let Some(t) = home_toggle_due {
             if Instant::now() >= t {
                 home_toggle_due = None;
@@ -2470,7 +2670,7 @@ fn main() -> Result<(), String> {
                 }
                 if ag.take_restyle() {
                     fs.display_cavs = true; // the title face is always Chicago (the Display setting was removed)
-                    match Theme::load_from_yaml(&theme_for(&cfg)) {
+                    match theme_for(&cfg) {
                         Ok(t) => tm = ThemeManager::new(t),
                         Err(e) => toast = Some(Toast { text: format!("Theme: {e}"), fraction: None, until: Instant::now() + Duration::from_secs(3) }),
                     }
@@ -2740,6 +2940,10 @@ fn main() -> Result<(), String> {
                             screen = inc;
                             fid = Some(id);
                         }
+                        // A folder's window may show another folder by now: back to the one asked for.
+                        if let (Some(dir), Screen::App(a)) = (key.as_deref().and_then(|k| k.strip_prefix("dir:")), &mut screen) {
+                            let _ = a.open_path(Path::new(dir));
+                        }
                     }
                     force_full = true;
                     dirty = true;
@@ -2821,7 +3025,7 @@ fn main() -> Result<(), String> {
             let base_vp: Option<harbour_shell::gfx::Rect> = match desk.as_mut() {
                 Some(d) => {
                     canvas.set_viewport(None);
-                    let bar_style = cfg.lock().map(|c| c.get_int("harbour_statusbar", 0)).unwrap_or(0).clamp(0, 2) as u8;
+                    let bar_style = cfg.lock().map(|c| harbour_shell::launcher::settings::bar_style(&c)).unwrap_or(0);
                     harbour_shell::grid::with_surface(d.size, || {
                         chrome::draw_desktop(&mut canvas, &tm);
                         if !locked {
@@ -2858,7 +3062,8 @@ fn main() -> Result<(), String> {
                             }
                             canvas.set_viewport(None);
                             if w.flexible {
-                                draw_resize_mark(&mut canvas, &tm, w.rect);
+                                let free = matches!(w.slot.as_ref(), Some(Screen::App(a)) if a.resize_cell());
+                                draw_resize_mark(&mut canvas, &tm, w.rect, free, dcur);
                             }
                         }
                         match d.focused_rect() {
@@ -2908,14 +3113,14 @@ fn main() -> Result<(), String> {
                 let st = status.lock().map(|s| s.clone()).unwrap_or_default();
                 let mut st = st;
                 st.time = now_text.clone();
-                st.bar_style = cfg.lock().map(|c| c.get_int("harbour_statusbar", 0)).unwrap_or(0).clamp(0, 2) as u8;
+                st.bar_style = cfg.lock().map(|c| harbour_shell::launcher::settings::bar_style(&c)).unwrap_or(0);
                 chrome::draw_menu_bar(&mut canvas, &mut assets, &fs, &tm, "", &st);
                 let opts = cfg.lock().map(|c| lock::Opts::from_config(&c, st.battery, st.charging, harbour_shell::launcher::update::available())).unwrap_or(lock::Opts { style: lock::Style::Wall, date: true, battery: None, update: None });
                 lock::draw(&mut canvas, &mut assets, &fs, &tm, &mut lock_world, harbour_shell::rt::now(), unlock, &opts);
             } else {
                 let mut st = status.lock().map(|s| s.clone()).unwrap_or_default();
                 st.time = now_text;
-                st.bar_style = cfg.lock().map(|c| c.get_int("harbour_statusbar", 0)).unwrap_or(0).clamp(0, 2) as u8;
+                st.bar_style = cfg.lock().map(|c| harbour_shell::launcher::settings::bar_style(&c)).unwrap_or(0);
                 let ime_text_screen = app_menu.is_none()
                     && unsaved.is_none()
                     && (agent_open
@@ -2932,6 +3137,7 @@ fn main() -> Result<(), String> {
                     Screen::Snake => format!("Snake - {}", snake.footer_text()),
                     Screen::Editor => fit_title(&fs, &editor_title(&note_path, editor.is_dirty())),
                     Screen::Terminal(_) => harbour_shell::launcher::i18n::app_name("terminal"),
+                    Screen::App(a) if desk.is_none() => fit_title(&fs, &a.window_title()),
                     Screen::App(a) => fit_title(&fs, &a.title()),
                 } };
                 if desk.is_some() {
@@ -2939,7 +3145,11 @@ fn main() -> Result<(), String> {
                     desk_status = Some((st.clone(), context.clone()));
                     if !desk_home && !hidden {
                         let hover = desk.as_ref().zip(fid).is_some_and(|(d, f)| harbour_shell::launcher::desk::on_close_box(d, f, dcur.0, dcur.1));
-                        draw_title_bar(&mut canvas, &fs, &tm, &context, true, hover);
+                        let title = match &screen {
+                            Screen::App(a) => fit_title(&fs, &a.window_title()),
+                            _ => context.clone(),
+                        };
+                        draw_title_bar(&mut canvas, &fs, &tm, &title, true, hover);
                     }
                 } else {
                     chrome::draw_menu_bar(&mut canvas, &mut assets, &fs, &tm, &context, &st);
@@ -2963,7 +3173,7 @@ fn main() -> Result<(), String> {
                         let _ = title;
                         // Framed like the Terminal: the text area is the frame's content rectangle.
                         harbour_shell::ui::fill_rect(&mut canvas, harbour_shell::gfx::Rect::new(0, chrome::BAR_H, chrome::screen_w(), chrome::screen_h() - chrome::BAR_H as u32), tm.get_color("home_bg"));
-                        harbour_shell::grid::draw_app_frame(&mut canvas, harbour_shell::grid::app_frame().y(), tm.get_color("foreground"), None);
+                        harbour_shell::grid::draw_app_frame(&mut canvas, harbour_shell::grid::app_frame().y(), tm.get_color("foreground"), tm.relief().map(|_| tm.get_color("list_bg")));
                         let r = harbour_shell::grid::app_content();
                         editor.set_view(r.width(), r.height());
                         editor.draw(&mut canvas, &fs, &tm, r.x(), r.y(), r.width(), r.height())
@@ -3073,14 +3283,34 @@ fn main() -> Result<(), String> {
                 st.time = harbour_shell::rt::now().format("%H:%M").to_string();
                 let win_size = (harbour_shell::grid::sw(), harbour_shell::grid::sh());
                 if let Some(w) = fid.and_then(|f| d.get(f)).filter(|w| w.flexible && !locked && Some(w.id) != showing) {
-                    draw_resize_mark(&mut canvas, &tm, w.rect);
+                    let free = matches!(&screen, Screen::App(a) if a.resize_cell());
+                    draw_resize_mark(&mut canvas, &tm, w.rect, free, dcur);
                 }
+                // Mac style: on a desk the app's name opens its standard menu and its own entries are
+                // headings after it (File, Edit...), unless an app menu or the Agent is up.
+                let groups = if agent_open || locked { None } else { menu_groups(&screen, &home) };
+                if let Some(g) = &groups {
+                    st.menus = g.iter().map(|(h, _)| h.to_string()).collect();
+                }
+                strip_menus = match groups {
+                    Some(g) => {
+                        let title = harbour_shell::grid::with_surface(d.size, || chrome::menu_title_span(&fs, &context));
+                        let spans = harbour_shell::grid::with_surface(d.size, || chrome::menu_heading_spans(&fs, &context, &st.menus));
+                        std::iter::once((title, None)).chain(spans.into_iter().zip(g).map(|(sp, (_, items))| (sp, Some(items)))).collect()
+                    }
+                    None => Vec::new(),
+                };
                 harbour_shell::grid::with_surface(d.size, || {
                     if !locked {
                         chrome::draw_menu_bar(&mut canvas, &mut assets, &fs, &tm, &context, &st);
                     }
                     if let Some(m) = &app_menu {
                         m.draw(&mut canvas, &fs, &tm);
+                    }
+                    if let Screen::App(a) = &screen {
+                        if d.focused().is_some() && d.hit(dcur.0, dcur.1) != d.focused() {
+                            draw_drag_tag(&mut canvas, &fs, &tm, dcur, &a.dragged());
+                        }
                     }
                     if let Some((t, from, to, _)) = desk_zoom {
                         chrome::draw_zoom(&mut canvas, &tm, from, to, t.min(1.0));
@@ -3222,6 +3452,8 @@ fn rebuild_home(
     for app in apps.iter().filter(|a| !hidden(&a.id)) {
         let key = if let Some(k) = icons::known_icon_for(&app.name) {
             k
+        } else if app.icon.is_none() && assets.has_icon("icons/ExternalApp") {
+            "icons/ExternalApp".to_string()
         } else {
             let tile = format!("tile/{}", app.id);
             if assets.get(&tile).is_none() {
@@ -3407,7 +3639,7 @@ fn save_note(editor: &mut TextEditor, path: &Path, toast: &mut Option<Toast>) {
         let _ = std::fs::create_dir_all(d);
     }
     let until = Instant::now() + Duration::from_millis(1200);
-    match std::fs::write(path, editor.text_for_save()) {
+    match fileops::save_file(path, editor.text_for_save().as_bytes()) {
         Ok(()) => {
             editor.mark_clean();
             *toast = Some(Toast { text: harbour_shell::launcher::i18n::tr("Saved").into(), fraction: None, until });
@@ -3503,6 +3735,26 @@ fn desk_to_home(desk: &mut Option<Desk<Screen>>, fid: &mut Option<WinId>, screen
     *prev_home = true;
 }
 
+/// A right click on a screen with no menu of its own: on a desk the window's menu opens at the
+/// pointer (as from its title bar); on the Cardputer Zero's screen it drops from the menu strip.
+fn menu_at_pointer(mut m: harbour_shell::launcher::widgets::AppMenu, on_desk: bool, x: i32, y: i32) -> harbour_shell::launcher::widgets::AppMenu {
+    if on_desk {
+        m.origin = Some((x, y));
+    }
+    m
+}
+
+/// A file or folder from the desk folder: a folder opens in Files, a file goes to the app that
+/// takes it (the same road as Open With).
+fn open_desk_path(path: PathBuf, screen: &mut Screen, pending_desk_key: &mut Option<String>) {
+    if path.is_dir() {
+        *pending_desk_key = Some(format!("dir:{}", path.display()));
+        *screen = Screen::App(Box::new(harbour_shell::launcher::apps::files::Files::at(path)));
+    } else {
+        *OPEN_REQ.lock().unwrap() = Some((None, path));
+    }
+}
+
 /// Stable desk key for a Home launch target (built-ins only; external non-terminal apps are exclusive).
 fn target_desk_key(target: &Target) -> Option<String> {
     match target {
@@ -3510,7 +3762,7 @@ fn target_desk_key(target: &Target) -> Option<String> {
             let id = b.id();
             (!id.is_empty()).then(|| format!("builtin:{id}"))
         }
-        Target::External(_) => None,
+        Target::External(_) | Target::Path(_) => None,
     }
 }
 
@@ -3569,10 +3821,30 @@ fn raise_keyed_window(
 /// window. None when the system cannot make one (the drawn pointer is used then).
 fn make_os_cursor(tm: &ThemeManager, scale: u32) -> Option<sdl2::mouse::Cursor> {
     let (w, h) = (12 * scale, 16 * scale);
+    let drawn = harbour_shell::cursors::cell(harbour_shell::cursors::Kind::Arrow);
+    let (w, h) = if drawn.is_some() { (16 * scale, 16 * scale) } else { (w, h) };
     let mut surf = SdlSurface::new(w, h, PixelFormatEnum::ARGB8888).ok()?;
     let pitch = surf.pitch() as usize;
     let (ink, edge) = (tm.get_color("foreground"), tm.get_color("widget_face_active"));
     surf.with_lock_mut(|px| {
+        if let Some(cell) = drawn {
+            // The atlas's arrow, as drawn: no theme colours.
+            for row in 0..16usize {
+                for col in 0..16usize {
+                    let [r, g, b, a] = cell.pixel(col, row);
+                    if a < 128 {
+                        continue;
+                    }
+                    for dy in 0..scale as usize {
+                        for dx in 0..scale as usize {
+                            let i = (row * scale as usize + dy) * pitch + (col * scale as usize + dx) * 4;
+                            px[i..i + 4].copy_from_slice(&[b, g, r, 255]);
+                        }
+                    }
+                }
+            }
+            return;
+        }
         for (row, line) in chrome::CURSOR_ART.iter().enumerate() {
             for (col, ch) in line.bytes().enumerate() {
                 let c = match ch {
@@ -3637,6 +3909,11 @@ fn draw_window_frame(c: &mut Canvas, tm: &ThemeManager, r: Rect, focused: bool) 
     use harbour_shell::launcher::desk::outer;
     let o = outer(r);
     let line = if focused { tm.get_color("foreground") } else { tm.get_color("line") };
+    if tm.relief().is_some() {
+        // Flat light grey: the one line inside it is the app's own (its list, its frame).
+        let ring = Rect::new(o.x() + 1, o.y() + 1, o.width() - 3, o.height() - 3);
+        harbour_shell::ui::fill_rect(c, ring, tm.get_color(if focused { "topbar_bg" } else { "title_idle" }));
+    }
     let shadow = tm.get_color("widget_shadow");
     harbour_shell::ui::fill_rect(c, Rect::new(o.x() + 1, o.bottom() - 1, o.width() - 1, 1), shadow);
     harbour_shell::ui::fill_rect(c, Rect::new(o.right() - 1, o.y() + 1, 1, o.height() - 1), shadow);
@@ -3650,29 +3927,54 @@ fn draw_title_bar(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, title: &st
     use harbour_shell::launcher::desk::CLOSE_BOX;
     let w = chrome::screen_w() as i32;
     let ink = tm.get_color("foreground");
-    let paper = tm.get_color("topbar_bg");
+    let relief = tm.relief();
+    let paper = tm.get_color(if focused { "topbar_bg" } else { "title_idle" });
     harbour_shell::ui::fill_rect(c, Rect::new(0, 0, w as u32, chrome::BAR_H as u32), paper);
-    harbour_shell::ui::line(c, 0, chrome::BAR_H - 1, w - 1, chrome::BAR_H - 1, ink);
+    // A raised title bar runs on into the frame above it, so what is in it sits 2 px higher, and
+    // into the window's grey below: no rule there.
+    let up = if relief.is_some() { harbour_shell::launcher::desk::TITLE_UP } else { 0 };
+    if relief.is_none() {
+        harbour_shell::ui::line(c, 0, chrome::BAR_H - 1, w - 1, chrome::BAR_H - 1, ink);
+    }
     let text = chrome::fit_display_text(fs, title, w - 2 * (CLOSE_BOX.0 + CLOSE_BOX.2 + 12));
     let tw = fs.measure_display_text(&text);
     let tx = (w - tw) / 2;
     if focused {
         // A 1 px dither band from the close box to the name and on to the right edge.
-        let (x, y, s) = CLOSE_BOX;
+        let (x, _, s) = harbour_shell::launcher::desk::close_spot();
         let band = |c: &mut Canvas, x0: i32, x1: i32| {
-            if x1 > x0 {
+            if let Some(rl) = relief.filter(|_| x1 > x0 + 1) {
+                // A fine grid: 1 px lines with 1 px holes between them, closed on every side.
+                // The width is odd; the right-hand band keeps its right edge, so both ends of the
+                // bar sit 1 px inside the window, like the frame of what is in it.
+                let width = (x1 - x0 - 1) | 1;
+                let left = if x0 > tx { x1 - width } else { x0 };
+                let r = Rect::new(left, 3 - up, width as u32, 11);
+                harbour_shell::ui::fill_rect(c, r, rl.dark);
+                c.set_draw_color(rl.light);
+                for y in (r.y() + 1..r.bottom() - 1).step_by(2) {
+                    for x in (r.x() + 1..r.right() - 1).step_by(2) {
+                        let _ = c.draw_point((x, y));
+                    }
+                }
+            } else if x1 > x0 {
                 harbour_shell::dither::fill(c, Rect::new(x0, 3, (x1 - x0) as u32, 10), ink, harbour_shell::dither::Pattern::Half);
             }
         };
         band(c, x + s + 3, tx - 5);
-        band(c, tx + tw + 5, w - 3);
+        band(c, tx + tw + 5, if relief.is_some() { w - 1 } else { w - 3 });
     }
     // Every window shows its close box (it works without the focus too): in the fainter ink on a
     // window behind, like its name.
     let soft = harbour_shell::launcher::widgets::secondary_ink(tm);
     let mark = if focused { ink } else { soft };
     {
-        let (x, y, s) = CLOSE_BOX;
+        let (x, y, s) = harbour_shell::launcher::desk::close_spot();
+        if let Some(rl) = relief.filter(|_| focused) {
+            let r = Rect::new(x + 1, y + 1, s as u32 - 2, s as u32 - 2);
+            harbour_shell::ui::fill_rect(c, r, tm.get_color("widget_face"));
+            harbour_shell::launcher::widgets::bevel(c, r, rl.light, rl.dark);
+        }
         harbour_shell::ui::draw_rect(c, Rect::new(x, y, s as u32, s as u32), mark);
         if close_hover {
             // Under the pointer the box shows what it does: a cross.
@@ -3680,16 +3982,40 @@ fn draw_title_bar(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, title: &st
             harbour_shell::ui::line(c, x + s - 3, y + 2, x + 2, y + s - 3, mark);
         }
     }
-    fs.draw_display_text(c, tx, 1, &text, if focused { ink } else { soft });
+    // The text font (Japanese) is drawn a pixel above the asked row and fills its 12 rows: in a
+    // raised bar that would cut its top off at the window's edge, so it starts on the first row.
+    let top = if relief.is_some() && !fs.has_display_face(&text) { 1 } else { 1 - up };
+    fs.draw_display_text(c, tx, top, &text, if focused { ink } else { soft });
 }
 
-/// The resize mark of a flexible window: a small solid triangle in its bottom-right corner (the
-/// grip it is resized from), drawn in desk coordinates.
-fn draw_resize_mark(c: &mut Canvas, tm: &ThemeManager, r: Rect) {
+/// The resize mark of a flexible window, in its bottom-right corner (desk coordinates). An app that
+/// keeps the corner cell free (its scroll bar stops above it, `resize_cell`) gets a solid 16 x 16 box
+/// with the triangle in it; any other gets a ghost triangle (50% dither) with no box and no paper, so
+/// it never covers what the window shows there. Under the pointer it is solid either way.
+fn draw_resize_mark(c: &mut Canvas, tm: &ThemeManager, r: Rect, cell_free: bool, pointer: (i32, i32)) {
     let ink = tm.get_color("foreground");
-    let (x1, y1) = (r.right() - 2, r.bottom() - 2);
-    for k in 0..6 {
-        harbour_shell::ui::line(c, x1 - k, y1 - 5 + k, x1, y1 - 5 + k, ink);
+    let cell = Rect::new(r.right() - 16, r.bottom() - 16, 16, 16);
+    let hover = pointer.0 >= cell.x() && pointer.0 < cell.right() && pointer.1 >= cell.y() && pointer.1 < cell.bottom();
+    if cell_free {
+        harbour_shell::ui::fill_rect(c, cell, tm.get_color("widget_face_active"));
+        harbour_shell::ui::draw_rect(c, cell, ink);
+    }
+    let (x1, y1) = (cell.right() - 4, cell.bottom() - 4);
+    if let Some(rl) = tm.relief() {
+        // Three diagonal ridges.
+        for k in [2, 5, 8] {
+            harbour_shell::ui::line(c, x1 - k, y1, x1, y1 - k, rl.light);
+            harbour_shell::ui::line(c, x1 - k + 1, y1, x1, y1 - k + 1, if hover { ink } else { rl.dark });
+        }
+        return;
+    }
+    for k in 0..7 {
+        let row = Rect::new(x1 - k, y1 - 6 + k, k as u32 + 1, 1);
+        if hover || cell_free {
+            harbour_shell::ui::fill_rect(c, row, ink);
+        } else {
+            harbour_shell::dither::fill(c, row, ink, harbour_shell::dither::Pattern::Half);
+        }
     }
 }
 
@@ -3718,7 +4044,7 @@ fn draw_back_window(
         Screen::Snake => "Snake".to_string(),
         Screen::Editor => harbour_shell::launcher::i18n::app_name("texteditor"),
         Screen::Terminal(_) => harbour_shell::launcher::i18n::app_name("terminal"),
-        Screen::App(a) => fit_title(fs, &a.title()),
+        Screen::App(a) => fit_title(fs, &a.window_title()),
     };
     let _ = bar_style;
     draw_title_bar(c, fs, tm, &title, false, close_hover);
@@ -3732,7 +4058,7 @@ fn draw_back_window(
         Screen::Terminal(t) => t.draw(c, fs, tm),
         Screen::Editor => {
             harbour_shell::ui::fill_rect(c, Rect::new(0, chrome::BAR_H, chrome::screen_w(), chrome::screen_h() - chrome::BAR_H as u32), tm.get_color("home_bg"));
-            harbour_shell::grid::draw_app_frame(c, harbour_shell::grid::app_frame().y(), tm.get_color("foreground"), None);
+            harbour_shell::grid::draw_app_frame(c, harbour_shell::grid::app_frame().y(), tm.get_color("foreground"), tm.relief().map(|_| tm.get_color("list_bg")));
             let r = harbour_shell::grid::app_content();
             editor.draw(c, fs, tm, r.x(), r.y(), r.width(), r.height())
         }
@@ -3968,17 +4294,25 @@ impl Script {
             return ScriptStep::Idle;
         }
         // click:x:y / rclick:x:y / move:x:y / wheel:n -> mouse.
-        for (prefix, button) in [("click:", 0u8), ("rclick:", 1u8), ("move:", 255u8)] {
+        // cclick: / sclick: click with Ctrl / Shift held.
+        for (prefix, button, held) in [("click:", 0u8, None), ("rclick:", 1u8, None), ("move:", 255u8, None), ("cclick:", 0u8, Some(Keycode::LCtrl)), ("sclick:", 0u8, Some(Keycode::LShift))] {
             if let Some(rest) = tok.strip_prefix(prefix) {
                 let v: Vec<i32> = rest.split(':').filter_map(|p| p.parse().ok()).collect();
                 if let [x, y] = v[..] {
                     let (dx, dy) = (x - self.pointer.0, y - self.pointer.1);
                     self.pointer = (x, y);
                     self.resume = Instant::now() + Duration::from_millis(120);
-                    let mut out = vec![Input::MouseMove { dx, dy }];
+                    let mut out = Vec::new();
+                    if let Some(k) = held {
+                        out.push(Input::Key { key: k, mods: Mod::NOMOD, repeat: false });
+                    }
+                    out.push(Input::MouseMove { dx, dy });
                     if button != 255 {
                         out.push(Input::MouseButton { button, down: true });
                         out.push(Input::MouseButton { button, down: false });
+                    }
+                    if let Some(k) = held {
+                        out.push(Input::KeyUp { key: k });
                     }
                     return ScriptStep::Input(out);
                 }
@@ -4337,6 +4671,41 @@ fn open_menu(screen: &Screen, home: &Home, agent: Option<&AgentApp>) -> harbour_
         _ => vec![],
     };
     AppMenu::new(items)
+}
+
+/// Which heading of a desk's menu strip an app menu entry sits under, by its id.
+fn menu_heading(id: &str) -> &'static str {
+    match id {
+        "new" | "newdir" | "newwin" | "open" | "openlink" | "save" | "saveas" | "export" | "gcode" | "write" | "rename" | "trash" | "restore" | "install_pkg" | "saved" | "info" => "File",
+        "undo" | "redo" | "cut" | "copy" | "paste" | "selall" | "find" | "search" | "edit" | "clear" | "add" | "remove" | "delete" => "Edit",
+        "view" | "grid" | "max" | "zin" | "zout" | "z1" | "z2" | "z4" | "toolbar" | "hidden" | "reset" | "refresh" | "reload" | "size" | "mode" | "home" | "paper" | "pattern" | "invert" | "mono" | "filled" | "presets"
+        | "input_view" | "wifi_view" => "View",
+        s if s.starts_with("mode_") => "View",
+        _ => "Actions",
+    }
+}
+
+/// A desk window's menus, Mac style: the app-name menu holds the standard entries (Help, Settings,
+/// Quit); the app's own entries are split under File / Edit / View / Actions. None where the screen
+/// has no menu of its own (Home, the Agent).
+fn menu_groups(screen: &Screen, home: &Home) -> Option<Vec<(&'static str, Vec<harbour_shell::launcher::widgets::MenuItem>)>> {
+    if matches!(screen, Screen::Home) {
+        return None;
+    }
+    let items = open_menu(screen, home, None).items;
+    let mut groups: Vec<(&'static str, Vec<harbour_shell::launcher::widgets::MenuItem>)> = ["File", "Edit", "View", "Actions"].into_iter().map(|h| (h, Vec::new())).collect();
+    for it in items.into_iter().filter(|i| i.id != harbour_shell::launcher::widgets::QUIT_ID) {
+        let h = menu_heading(&it.id);
+        groups.iter_mut().find(|g| g.0 == h).unwrap().1.push(it);
+    }
+    groups.retain(|g| !g.1.is_empty());
+    Some(groups)
+}
+
+/// The standard app-name menu on a desk.
+fn app_name_menu() -> harbour_shell::launcher::widgets::AppMenu {
+    use harbour_shell::launcher::widgets::{AppMenu, MenuItem};
+    AppMenu::new(vec![MenuItem::new("sys_help", "Help"), MenuItem::new("sys_settings", "Settings...")])
 }
 
 /// Widest app title the menu strip shows before the status icons (longer names get "...").

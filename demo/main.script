@@ -10,7 +10,6 @@ include:chapters/05_work_a.script
 include:chapters/06_work_b.script
 include:chapters/07_media.script
 include:chapters/08_net.script
-include:chapters/09_play.script
 include:chapters/10_agent.script
 include:chapters/11_mouse.script
 include:chapters/12_end.script

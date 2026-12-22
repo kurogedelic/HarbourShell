@@ -141,7 +141,7 @@ pub fn entries_shown() -> usize {
 }
 /// The scroll bar beside the room and post lists.
 fn list_bar_rect() -> Rect {
-    Rect::new(grid::scroll_x(), page_y(), grid::SCROLL_W as u32, (entries_shown() as i32 * ENTRY_H) as u32)
+    Rect::new(grid::scroll_x(), page_y(), grid::scroll_w() as u32, (entries_shown() as i32 * ENTRY_H) as u32)
 }
 fn read_lines_shown() -> usize {
     ((content_bottom() - page_y() - 2) / LINE_H).max(1) as usize
@@ -1153,7 +1153,7 @@ impl HarbourTalk {
             fs.draw_text(c, LEFT, page_y() + 3 + i as i32 * LINE_H, l, p.ink);
         }
         let bar = ScrollBar::new(
-            Rect::new(grid::scroll_x(), page_y() + 2, grid::SCROLL_W as u32, (shown as i32 * LINE_H) as u32),
+            Rect::new(grid::scroll_x(), page_y() + 2, grid::scroll_w() as u32, (shown as i32 * LINE_H) as u32),
             lines.len(),
             shown,
             self.read_top,

@@ -6,7 +6,7 @@ on that tiny screen: keep them **short** (1-3 short lines), plain text, no markd
 the language the user wrote in (often Japanese).
 
 ## What the screen shows
-Home is a grid of apps. Built-in apps: Terminal, Text Editor, Calculator, World Clock, Monitor, Snake,
+Home is a grid of apps. Built-in apps: Terminal, Text Editor, Calculator, World Clock, Monitor,
 Files, Timer, Music, Voice Memo, Images, Camera, Sheet, Browser, Calendar, Interceptor (bus and radio
 monitor), Settings. Everything is one-colour pixel art.
 

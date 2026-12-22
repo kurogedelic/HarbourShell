@@ -4,6 +4,11 @@ pub const JA: &[(&str, &str)] = &[
     ("Open folder", "フォルダを開く"),
     ("Hide hidden files", "隠しファイルを隠す"),
     ("Show hidden files", "隠しファイルを表示"),
+    ("View as Icons", "アイコンで表示"),
+    ("View as List", "リストで表示"),
+    ("Icons / list", "アイコン / リスト"),
+    ("Open in New Window", "新しいウィンドウで開く"),
+    ("1 item", "1項目"),
     ("Go to /", "ルートへ移動"),
     // Files: toasts and empty state (verbs are followed by a file name: "name: verb")
     ("Copied", "コピーしました"),
@@ -42,6 +47,7 @@ pub const JA: &[(&str, &str)] = &[
     ("Link", "リンク"),
     ("Text file", "テキストファイル"),
     ("Spreadsheet", "表計算"),
+    ("Graph file", "グラフ"),
     ("File", "ファイル"),
     // Text Editor / Sheet / Images / Paint / Recorder: shared messages
     ("Renamed", "名前を変更しました"),
@@ -160,6 +166,7 @@ pub const JA_PAT: &[(&str, &str)] = &[
     ("No pictures in {}", "{} に画像がありません"),
     ("There are no pictures in {} to open.", "{} に画像がありません。"),
     ("Cannot read: {}", "読み込めません: {}"),
+    ("{} items", "{}項目"),
     ("Not allowed: {}", "許可されていません: {}"),
     ("\"{}\" already exists", "「{}」はすでにあります"),
     ("Too big for the Text Editor ({} KB max)", "テキストエディタには大きすぎます(最大{}KB)"),

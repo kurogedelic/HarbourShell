@@ -14,7 +14,7 @@ STAGE=$TARGET/web-stage
 DIST=$ROOT/web/dist
 # Yacht is not ready for a release (see RELEASE_HIDE in packaging/build_deb.sh): HARBOUR_WEB_APPS="... yacht" adds it for a try.
 # Interceptor and Devices stay out on purpose: they need real interfaces (the LAN page scans the connected network).
-WEB_APPS=${HARBOUR_WEB_APPS:-"calculator calendar clock files graph harbourtalk images paint settings sheet snake texteditor timer"}
+WEB_APPS=${HARBOUR_WEB_APPS:-"calculator calendar clock files graph harbourtalk images paint settings sheet texteditor timer"}
 
 rm -rf "$STAGE" && mkdir -p "$STAGE/apps"
 cp -R "$ROOT/assets" "$STAGE/assets"

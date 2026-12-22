@@ -59,7 +59,7 @@ const WD_Y: i32 = HEAD_Y + grid::ROW_H;
 const WD_H: i32 = 17;
 const DAYS_Y: i32 = WD_Y + WD_H;
 /// Rows kept free under the last week: its rule is the week's last row, then the panel's 2 px shadow.
-const BOTTOM_GAP: i32 = 3;
+const BOTTOM_GAP: i32 = 1;
 /// The side panel never gets narrower than on the 320 x 170 screen (108 px); on a wide window it
 /// takes a quarter of the width, so the month grid gets most of it.
 const PANEL_MIN_W: i32 = 108;
@@ -75,6 +75,9 @@ struct Layout {
     day_h: i32,
     panel_x: i32,
     panel_w: i32,
+    /// Where the weeks end (exclusive): on the device the six weeks' own height, in a window the
+    /// window's bottom, the last week taking the pixels left over.
+    bottom: i32,
 }
 
 impl Layout {
@@ -83,9 +86,11 @@ impl Layout {
         let room = w - grid::MARGIN - GRID_X;
         let panel_min = PANEL_MIN_W.max(room / 4);
         let cell_w = ((room - PANEL_GAP - panel_min) / 7).max(1);
-        let day_h = ((h - BOTTOM_GAP - DAYS_Y) / 6).max(1);
+        let roomy = w > grid::SCREEN_W || h > grid::SCREEN_H;
+        let day_h = ((h - if roomy { 0 } else { BOTTOM_GAP } - DAYS_Y) / 6).max(1);
         let panel_x = GRID_X + 7 * cell_w + PANEL_GAP;
-        Layout { cell_w, day_h, panel_x, panel_w: GRID_X + room - panel_x }
+        let bottom = if roomy { h } else { DAYS_Y + 6 * day_h };
+        Layout { cell_w, day_h, panel_x, panel_w: GRID_X + room - panel_x, bottom }
     }
 
     /// The layout for the surface being drawn now.
@@ -97,9 +102,14 @@ impl Layout {
         7 * self.cell_w
     }
 
+    /// Where week `k` (0..6) starts and ends (exclusive); the last one runs to `bottom`.
+    fn week(&self, k: i32) -> (i32, i32) {
+        (DAYS_Y + k * self.day_h, if k == 5 { self.bottom } else { DAYS_Y + (k + 1) * self.day_h })
+    }
+
     /// The six weeks (below the weekday band).
     fn days(&self) -> Rect {
-        Rect::new(GRID_X, DAYS_Y, self.grid_w() as u32, (6 * self.day_h) as u32)
+        Rect::new(GRID_X, DAYS_Y, self.grid_w() as u32, (self.bottom - DAYS_Y) as u32)
     }
 }
 
@@ -114,7 +124,7 @@ impl Calendar {
             return None;
         }
         let s = self.sel(ctx);
-        let (col, row) = ((x - GRID_X) / l.cell_w, (y - DAYS_Y) / l.day_h);
+        let (col, row) = ((x - GRID_X) / l.cell_w, ((y - DAYS_Y) / l.day_h).min(5));
         Some(month_grid(s.year(), s.month())[(row * 7 + col) as usize])
     }
 }
@@ -265,10 +275,11 @@ impl LauncherApp for Calendar {
             ui::fill_rect(c, Rect::new(GRID_X + k * cell_w, WD_Y, 1, area.height() + WD_H as u32), line);
         }
         for k in 0..6 {
-            ui::fill_rect(c, Rect::new(GRID_X, DAYS_Y + (k + 1) * day_h - 1, area.width(), 1), line);
+            ui::fill_rect(c, Rect::new(GRID_X, l.week(k).1 - 1, area.width(), 1), line);
         }
         for (i, d) in month_grid(y, m).iter().enumerate() {
-            let r = Rect::new(GRID_X + (i as i32 % 7) * cell_w, DAYS_Y + (i as i32 / 7) * day_h, cell_w as u32, day_h as u32);
+            let (wy0, wy1) = l.week(i as i32 / 7);
+            let r = Rect::new(GRID_X + (i as i32 % 7) * cell_w, wy0, cell_w as u32, (wy1 - wy0) as u32);
             let in_month = d.month() == m;
             let cell = Rect::new(r.x() + if i % 7 == 0 { 0 } else { 1 }, r.y(), r.width() - if i % 7 == 0 { 0 } else { 1 }, r.height() - 1);
             let is_sel = *d == sel;
@@ -295,9 +306,11 @@ impl LauncherApp for Calendar {
         ui::draw_rect(c, area, line);
         // The weekday band is closed by a heavier (ink) rule.
         ui::fill_rect(c, Rect::new(GRID_X, DAYS_Y - 1, area.width(), 1), ink);
+        // And the band has its own rule on top, so the grid is closed all round.
+        ui::fill_rect(c, Rect::new(GRID_X, WD_Y, area.width(), 1), ink);
 
         // Side panel: the selected day.
-        let panel = Rect::new(l.panel_x, WD_Y, l.panel_w as u32, (DAYS_Y + 6 * day_h - WD_Y) as u32);
+        let panel = Rect::new(l.panel_x, WD_Y, l.panel_w as u32, (l.bottom - WD_Y) as u32);
         dither::fill(c, Rect::new(panel.x() + 2, panel.y() + 2, panel.width(), panel.height()), line, Pattern::Half);
         ui::fill_rect(c, panel, well);
         ui::draw_rect(c, panel, ink);
@@ -423,10 +436,10 @@ mod tests {
     #[test]
     fn the_layout_at_320x170_is_the_original_one() {
         let l = Layout::for_size(grid::SCREEN_W, grid::SCREEN_H);
-        assert_eq!(l, Layout { cell_w: 28, day_h: 19, panel_x: 208, panel_w: 108 });
+        assert_eq!(l, Layout { cell_w: 29, day_h: 20, panel_x: 211, panel_w: 109, bottom: 169 });
         // The panel still ends on the scroll column's right edge, the last week's rule on y 166.
         assert_eq!(l.panel_x + l.panel_w, grid::SCROLL_X + grid::SCROLL_W);
-        assert_eq!(l.days().bottom() - 1, 166);
+        assert_eq!(l.days().bottom() - 1, 168);
     }
 
     #[test]
@@ -438,9 +451,8 @@ mod tests {
             assert!(l.panel_w >= PANEL_MIN_W, "{w}x{h}: the panel keeps its minimum width");
             assert!(l.grid_w() > l.panel_w, "{w}x{h}: the grid gets most of the width");
             assert_eq!(l.panel_x + l.panel_w, w - grid::MARGIN, "{w}x{h}: the panel ends at the right margin");
-            assert!(l.days().bottom() + BOTTOM_GAP <= h, "{w}x{h}: the weeks and the panel's shadow fit");
-            // Only a few pixels are left over: no room for a taller week.
-            assert!(h - BOTTOM_GAP - l.days().bottom() < 6, "{w}x{h}");
+            assert_eq!(l.days().bottom(), h, "{w}x{h}: in a window the weeks run to the bottom, the last one taking the leftover pixels");
+            assert!(h - DAYS_Y - 6 * l.day_h < 6, "{w}x{h}: only a few pixels are left over");
         }
         let l = Layout::for_size(640, 400);
         assert!(l.cell_w > 28 && l.day_h > 19, "{l:?}");

@@ -10,7 +10,7 @@ shoot() {
   [[ -x $BIN ]] || { echo "not an executable: $BIN" >&2; return 2; }
   [[ -z $ONLY ]] && rm -rf $OUT
   mkdir -p $OUT
-  local APPS=(Browser Calculator Calendar Camera Clock Files HarbourTalk Images Infoscope Interceptor Monitor Music Paint Radio Settings Sheet Snake Terminal "Text Editor" Timer "Voice Memo" Yacht Graph Devices)
+  local APPS=(Browser Calculator Calendar Camera Clock Files HarbourTalk Images Infoscope Interceptor Monitor Music Paint Radio Settings Sheet Terminal "Text Editor" Timer "Voice Memo" Yacht Graph Devices)
   local L P i k n j s
   for L in 0 1; do
     P=$([ $L = 0 ] && echo en || echo ja)
@@ -51,7 +51,7 @@ run() {
   rm -rf $S; mkdir -p $S
   mkdir -p $S/data $S/t $S/home/.config/harbour $S/home/Music $S/home/Pictures $S/home/Documents
   echo "{\"harbour_lang\":$L,\"harbour_lock_style\":$LS}" > $S/cfg.json
-  [[ $KIND = desk ]] && echo '{"version":1,"folders":[{"name":"Tools","items":["timer","snake","radio"]}]}' > $S/folders.json
+  [[ $KIND = desk ]] && echo '{"version":1,"folders":[{"name":"Tools","items":["timer","sheet","radio"]}]}' > $S/folders.json
   printf 'Harbour notes\nline two with some longer text to see wrapping\n日本語のテキスト\n' > $S/home/Documents/notes.txt
   # Files shows modification times: give everything made so far one fixed date.
   find $S -exec touch -t 202601010000 {} +
