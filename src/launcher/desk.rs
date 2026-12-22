@@ -19,7 +19,17 @@ use crate::gfx::Rect;
 use crate::grid;
 
 /// The frame drawn around a window's inside: 1 px line, plus a 1 px shadow right and below.
-pub const BORDER: i32 = 1;
+/// The frame round a window's inside: a single line, or a few pixels of grey on a raised theme.
+static BORDER_PX: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+pub const RAISED_BORDER: i32 = 4;
+/// How much higher the title, its grid and the close box sit inside a raised frame.
+pub const TITLE_UP: i32 = 2;
+pub fn border() -> i32 {
+    BORDER_PX.load(std::sync::atomic::Ordering::Relaxed)
+}
+pub fn set_border(px: i32) {
+    BORDER_PX.store(px, std::sync::atomic::Ordering::Relaxed);
+}
 pub const SHADOW: i32 = 1;
 /// The corner a flexible window is resized from (inside the window).
 pub const GRIP: i32 = 10;
@@ -169,7 +179,7 @@ impl<T> Desk<T> {
     fn free_area(&self) -> Rect {
         let a = self.area();
         let w = a.width() as i32 - self.reserve_right;
-        if w < grid::SCREEN_W + 2 * (BORDER + SHADOW) + 8 {
+        if w < grid::SCREEN_W + 2 * (border() + SHADOW) + 8 {
             return a;
         }
         Rect::new(a.x(), a.y(), w as u32, a.height())
@@ -177,8 +187,8 @@ impl<T> Desk<T> {
 
     fn clamp_size(&self, (w, h): (i32, i32)) -> (i32, i32) {
         let a = self.area();
-        let max_w = (a.width() as i32 - 2 * (BORDER + SHADOW)).max(grid::SCREEN_W);
-        let max_h = (a.height() as i32 - 2 * (BORDER + SHADOW)).max(grid::SCREEN_H);
+        let max_w = (a.width() as i32 - 2 * (border() + SHADOW)).max(grid::SCREEN_W);
+        let max_h = (a.height() as i32 - 2 * (border() + SHADOW)).max(grid::SCREEN_H);
         (w.clamp(grid::SCREEN_W, max_w), h.clamp(grid::SCREEN_H, max_h))
     }
 
@@ -213,9 +223,9 @@ impl<T> Desk<T> {
         let (x0, y0) = Self::first_place();
         let gap = 4;
         let mut y = y0;
-        while y + size.1 + BORDER + SHADOW <= a.bottom() {
+        while y + size.1 + border() + SHADOW <= a.bottom() {
             let mut x = x0;
-            while x + size.0 + BORDER + SHADOW <= a.right() {
+            while x + size.0 + border() + SHADOW <= a.right() {
                 let r = outer(Rect::new(x, y, size.0 as u32, size.1 as u32));
                 let grown = Rect::new(r.x() - gap, r.y() - gap, r.width() + 2 * gap as u32, r.height() + 2 * gap as u32);
                 if self.wins.iter().all(|w| !grown.has_intersection(outer(w.rect))) {
@@ -234,7 +244,7 @@ impl<T> Desk<T> {
     fn cascade_place(&self, size: (i32, i32)) -> (i32, i32) {
         let a = self.free_area();
         let (x0, y0) = Self::first_place();
-        let fits = |x: i32, y: i32| x + size.0 + BORDER + SHADOW <= a.right() && y + size.1 + BORDER + SHADOW <= a.bottom();
+        let fits = |x: i32, y: i32| x + size.0 + border() + SHADOW <= a.right() && y + size.1 + border() + SHADOW <= a.bottom();
         let taken = |x: i32, y: i32| self.wins.iter().any(|w| (w.rect.x(), w.rect.y()) == (x, y));
         for k in 0..64 {
             let (x, y) = (x0 + k * CASCADE, y0 + k * CASCADE);
@@ -315,8 +325,8 @@ impl<T> Desk<T> {
     /// A rectangle moved back so its frame stays inside the window area.
     fn keep_on_desk(&self, r: Rect) -> Rect {
         let a = self.area();
-        let x = r.x().min(a.right() - r.width() as i32 - BORDER - SHADOW).max(a.x() + BORDER);
-        let y = r.y().min(a.bottom() - r.height() as i32 - BORDER - SHADOW).max(a.y() + BORDER);
+        let x = r.x().min(a.right() - r.width() as i32 - border() - SHADOW).max(a.x() + border());
+        let y = r.y().min(a.bottom() - r.height() as i32 - border() - SHADOW).max(a.y() + border());
         Rect::new(x, y, r.width(), r.height())
     }
 
@@ -357,7 +367,8 @@ impl<T> Desk<T> {
         let w = self.get(id).expect("hit window");
         let r = w.rect;
         let (lx, ly) = (x - r.x(), y - r.y());
-        if !r.contains_point((x, y)) {
+        // The frame above the title bar belongs to it.
+        if !r.contains_point((x, y)) && !(ly < 0 && lx >= 0 && lx < r.width() as i32) {
             return Press::Taken; // on the frame line or the shadow
         }
         if w.flexible && lx >= r.width() as i32 - GRIP && ly >= r.height() as i32 - GRIP {
@@ -419,6 +430,7 @@ pub fn on_close_box<T>(d: &Desk<T>, id: WinId, x: i32, y: i32) -> bool {
 /// The close box of a window whose inside is `r` (desk coordinates), a little larger to hit.
 pub fn close_box(r: Rect) -> Rect {
     let (x, y, s) = CLOSE_BOX;
+    let y = if border() > 1 { y - TITLE_UP } else { y };
     Rect::new(r.x() + x, r.y() + y, s as u32, s as u32)
 }
 
@@ -429,7 +441,7 @@ fn in_close_box(r: Rect, x: i32, y: i32) -> bool {
 
 /// A window's inside plus its frame line and shadow.
 pub fn outer(r: Rect) -> Rect {
-    Rect::new(r.x() - BORDER, r.y() - BORDER, r.width() + (2 * BORDER + SHADOW) as u32, r.height() + (2 * BORDER + SHADOW) as u32)
+    Rect::new(r.x() - border(), r.y() - border(), r.width() + (2 * border() + SHADOW) as u32, r.height() + (2 * border() + SHADOW) as u32)
 }
 
 #[cfg(test)]

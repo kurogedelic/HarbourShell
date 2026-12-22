@@ -420,16 +420,15 @@ fn main() -> Result<(), String> {
     let cfg = Arc::new(Mutex::new(Config::load(config::default_path())));
     fs.display_cavs = true; // the title face is always Chicago (the Display setting was removed)
     harbour_shell::launcher::i18n::set(harbour_shell::launcher::i18n::Lang::from_index(cfg.lock().map(|c| c.get_int("harbour_lang", 0)).unwrap_or(0)));
-    let theme_for = |cfg: &Arc<Mutex<Config>>| -> String {
-        if let Ok(c) = cfg.lock() {
-            harbour_shell::launcher::settings::apply_icon_colour(&c);
+    let theme_for = |cfg: &Arc<Mutex<Config>>| -> Result<Theme, String> {
+        let c = cfg.lock().map_err(|_| "config".to_string())?;
+        harbour_shell::launcher::settings::apply_icon_colour(&c);
+        match std::env::var("HARBOUR_THEME") {
+            Ok(path) => Theme::load_from_yaml(&path),
+            Err(_) => harbour_shell::launcher::settings::load_theme(&c),
         }
-        std::env::var("HARBOUR_THEME").unwrap_or_else(|_| {
-            let (i, inv) = cfg.lock().map(|c| (c.get_int("harbour_theme", 0), c.get_int("harbour_theme_invert", 0) == 1)).unwrap_or((0, false));
-            harbour_shell::launcher::settings::theme_path(i, inv)
-        })
     };
-    let mut tm = ThemeManager::new(Theme::load_from_yaml(&theme_for(&cfg))?);
+    let mut tm = ThemeManager::new(theme_for(&cfg)?);
     // Harbour's data folder (the IME and the Agent already live here). The Text Editor's note pointer
     // used to be in ~/.local/share/harbour-os: it is still read from there when the new one is missing.
     let legacy_data = home_dir().join(".local/share/harbour-os");
@@ -668,6 +667,7 @@ fn main() -> Result<(), String> {
     let mut dcur = (SCREEN_W as i32 / 2, SCREEN_H as i32 / 2);
 
     'main: loop {
+        harbour_shell::launcher::desk::set_border(if tm.relief().is_some() { harbour_shell::launcher::desk::RAISED_BORDER } else { 1 });
         if TERMINATE.load(std::sync::atomic::Ordering::SeqCst) || harbour_shell::rt::quit_requested() {
             break 'main;
         }
@@ -804,11 +804,12 @@ fn main() -> Result<(), String> {
                 ScriptStep::Input(v) => inputs.extend(v),
                 ScriptStep::Theme(i, invert) => {
                     if let Ok(mut c) = cfg.lock() {
+                        c.set_int("harbour_appearance", harbour_shell::launcher::settings::CLASSIC);
                         c.set_int("harbour_theme", i.clamp(0, harbour_shell::launcher::settings::THEMES.len() as i64 - 1));
                         c.set_int("harbour_theme_invert", invert as i64);
                         let _ = c.save();
                     }
-                    match Theme::load_from_yaml(&theme_for(&cfg)) {
+                    match theme_for(&cfg) {
                         Ok(t) => tm = ThemeManager::new(t),
                         Err(e) => eprintln!("script: theme: {e}"),
                     }
@@ -2208,7 +2209,7 @@ fn main() -> Result<(), String> {
                         SettingsEvent::AgentChanged => agent = None,
                         SettingsEvent::ThemeChanged => {
                             fs.display_cavs = true; // the title face is always Chicago (the Display setting was removed)
-                            match Theme::load_from_yaml(&theme_for(&cfg)) {
+                            match theme_for(&cfg) {
                                 Ok(t) => tm = ThemeManager::new(t),
                                 Err(e) => toast = Some(Toast { text: format!("Theme: {e}"), fraction: None, until: Instant::now() + Duration::from_secs(3) }),
                             }
@@ -2624,7 +2625,7 @@ fn main() -> Result<(), String> {
                 }
                 if ag.take_restyle() {
                     fs.display_cavs = true; // the title face is always Chicago (the Display setting was removed)
-                    match Theme::load_from_yaml(&theme_for(&cfg)) {
+                    match theme_for(&cfg) {
                         Ok(t) => tm = ThemeManager::new(t),
                         Err(e) => toast = Some(Toast { text: format!("Theme: {e}"), fraction: None, until: Instant::now() + Duration::from_secs(3) }),
                     }
@@ -2979,7 +2980,7 @@ fn main() -> Result<(), String> {
             let base_vp: Option<harbour_shell::gfx::Rect> = match desk.as_mut() {
                 Some(d) => {
                     canvas.set_viewport(None);
-                    let bar_style = cfg.lock().map(|c| c.get_int("harbour_statusbar", 0)).unwrap_or(0).clamp(0, 2) as u8;
+                    let bar_style = cfg.lock().map(|c| harbour_shell::launcher::settings::bar_style(&c)).unwrap_or(0);
                     harbour_shell::grid::with_surface(d.size, || {
                         chrome::draw_desktop(&mut canvas, &tm);
                         if !locked {
@@ -3067,14 +3068,14 @@ fn main() -> Result<(), String> {
                 let st = status.lock().map(|s| s.clone()).unwrap_or_default();
                 let mut st = st;
                 st.time = now_text.clone();
-                st.bar_style = cfg.lock().map(|c| c.get_int("harbour_statusbar", 0)).unwrap_or(0).clamp(0, 2) as u8;
+                st.bar_style = cfg.lock().map(|c| harbour_shell::launcher::settings::bar_style(&c)).unwrap_or(0);
                 chrome::draw_menu_bar(&mut canvas, &mut assets, &fs, &tm, "", &st);
                 let opts = cfg.lock().map(|c| lock::Opts::from_config(&c, st.battery, st.charging, harbour_shell::launcher::update::available())).unwrap_or(lock::Opts { style: lock::Style::Wall, date: true, battery: None, update: None });
                 lock::draw(&mut canvas, &mut assets, &fs, &tm, &mut lock_world, harbour_shell::rt::now(), unlock, &opts);
             } else {
                 let mut st = status.lock().map(|s| s.clone()).unwrap_or_default();
                 st.time = now_text;
-                st.bar_style = cfg.lock().map(|c| c.get_int("harbour_statusbar", 0)).unwrap_or(0).clamp(0, 2) as u8;
+                st.bar_style = cfg.lock().map(|c| harbour_shell::launcher::settings::bar_style(&c)).unwrap_or(0);
                 let ime_text_screen = app_menu.is_none()
                     && unsaved.is_none()
                     && (agent_open
@@ -3127,7 +3128,7 @@ fn main() -> Result<(), String> {
                         let _ = title;
                         // Framed like the Terminal: the text area is the frame's content rectangle.
                         harbour_shell::ui::fill_rect(&mut canvas, harbour_shell::gfx::Rect::new(0, chrome::BAR_H, chrome::screen_w(), chrome::screen_h() - chrome::BAR_H as u32), tm.get_color("home_bg"));
-                        harbour_shell::grid::draw_app_frame(&mut canvas, harbour_shell::grid::app_frame().y(), tm.get_color("foreground"), None);
+                        harbour_shell::grid::draw_app_frame(&mut canvas, harbour_shell::grid::app_frame().y(), tm.get_color("foreground"), tm.relief().map(|_| tm.get_color("list_bg")));
                         let r = harbour_shell::grid::app_content();
                         editor.set_view(r.width(), r.height());
                         editor.draw(&mut canvas, &fs, &tm, r.x(), r.y(), r.width(), r.height())
@@ -3858,6 +3859,11 @@ fn draw_window_frame(c: &mut Canvas, tm: &ThemeManager, r: Rect, focused: bool) 
     use harbour_shell::launcher::desk::outer;
     let o = outer(r);
     let line = if focused { tm.get_color("foreground") } else { tm.get_color("line") };
+    if tm.relief().is_some() {
+        // Flat light grey: the one line inside it is the app's own (its list, its frame).
+        let ring = Rect::new(o.x() + 1, o.y() + 1, o.width() - 3, o.height() - 3);
+        harbour_shell::ui::fill_rect(c, ring, tm.get_color(if focused { "topbar_bg" } else { "title_idle" }));
+    }
     let shadow = tm.get_color("widget_shadow");
     harbour_shell::ui::fill_rect(c, Rect::new(o.x() + 1, o.bottom() - 1, o.width() - 1, 1), shadow);
     harbour_shell::ui::fill_rect(c, Rect::new(o.right() - 1, o.y() + 1, 1, o.height() - 1), shadow);
@@ -3871,9 +3877,15 @@ fn draw_title_bar(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, title: &st
     use harbour_shell::launcher::desk::CLOSE_BOX;
     let w = chrome::screen_w() as i32;
     let ink = tm.get_color("foreground");
-    let paper = tm.get_color("topbar_bg");
+    let relief = tm.relief();
+    let paper = tm.get_color(if focused { "topbar_bg" } else { "title_idle" });
     harbour_shell::ui::fill_rect(c, Rect::new(0, 0, w as u32, chrome::BAR_H as u32), paper);
-    harbour_shell::ui::line(c, 0, chrome::BAR_H - 1, w - 1, chrome::BAR_H - 1, ink);
+    // A raised title bar runs on into the frame above it, so what is in it sits 2 px higher, and
+    // into the window's grey below: no rule there.
+    let up = if relief.is_some() { harbour_shell::launcher::desk::TITLE_UP } else { 0 };
+    if relief.is_none() {
+        harbour_shell::ui::line(c, 0, chrome::BAR_H - 1, w - 1, chrome::BAR_H - 1, ink);
+    }
     let text = chrome::fit_display_text(fs, title, w - 2 * (CLOSE_BOX.0 + CLOSE_BOX.2 + 12));
     let tw = fs.measure_display_text(&text);
     let tx = (w - tw) / 2;
@@ -3881,7 +3893,17 @@ fn draw_title_bar(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, title: &st
         // A 1 px dither band from the close box to the name and on to the right edge.
         let (x, y, s) = CLOSE_BOX;
         let band = |c: &mut Canvas, x0: i32, x1: i32| {
-            if x1 > x0 {
+            if let Some(rl) = relief.filter(|_| x1 > x0 + 1) {
+                // A fine grid: 1 px lines with 1 px holes between them, closed on every side.
+                let r = Rect::new(x0, 3 - up, ((x1 - x0 - 1) | 1) as u32, 11);
+                harbour_shell::ui::fill_rect(c, r, rl.dark);
+                c.set_draw_color(rl.light);
+                for y in (r.y() + 1..r.bottom() - 1).step_by(2) {
+                    for x in (r.x() + 1..r.right() - 1).step_by(2) {
+                        let _ = c.draw_point((x, y));
+                    }
+                }
+            } else if x1 > x0 {
                 harbour_shell::dither::fill(c, Rect::new(x0, 3, (x1 - x0) as u32, 10), ink, harbour_shell::dither::Pattern::Half);
             }
         };
@@ -3894,6 +3916,12 @@ fn draw_title_bar(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, title: &st
     let mark = if focused { ink } else { soft };
     {
         let (x, y, s) = CLOSE_BOX;
+        let y = y - up;
+        if let Some(rl) = relief.filter(|_| focused) {
+            let r = Rect::new(x + 1, y + 1, s as u32 - 2, s as u32 - 2);
+            harbour_shell::ui::fill_rect(c, r, tm.get_color("widget_face"));
+            harbour_shell::launcher::widgets::bevel(c, r, rl.light, rl.dark);
+        }
         harbour_shell::ui::draw_rect(c, Rect::new(x, y, s as u32, s as u32), mark);
         if close_hover {
             // Under the pointer the box shows what it does: a cross.
@@ -3901,7 +3929,7 @@ fn draw_title_bar(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, title: &st
             harbour_shell::ui::line(c, x + s - 3, y + 2, x + 2, y + s - 3, mark);
         }
     }
-    fs.draw_display_text(c, tx, 1, &text, if focused { ink } else { soft });
+    fs.draw_display_text(c, tx, 1 - up, &text, if focused { ink } else { soft });
 }
 
 /// The resize mark of a flexible window, in its bottom-right corner (desk coordinates). An app that
@@ -3917,6 +3945,14 @@ fn draw_resize_mark(c: &mut Canvas, tm: &ThemeManager, r: Rect, cell_free: bool,
         harbour_shell::ui::draw_rect(c, cell, ink);
     }
     let (x1, y1) = (cell.right() - 4, cell.bottom() - 4);
+    if let Some(rl) = tm.relief() {
+        // Three diagonal ridges.
+        for k in [2, 5, 8] {
+            harbour_shell::ui::line(c, x1 - k, y1, x1, y1 - k, rl.light);
+            harbour_shell::ui::line(c, x1 - k + 1, y1, x1, y1 - k + 1, if hover { ink } else { rl.dark });
+        }
+        return;
+    }
     for k in 0..7 {
         let row = Rect::new(x1 - k, y1 - 6 + k, k as u32 + 1, 1);
         if hover || cell_free {
@@ -3966,7 +4002,7 @@ fn draw_back_window(
         Screen::Terminal(t) => t.draw(c, fs, tm),
         Screen::Editor => {
             harbour_shell::ui::fill_rect(c, Rect::new(0, chrome::BAR_H, chrome::screen_w(), chrome::screen_h() - chrome::BAR_H as u32), tm.get_color("home_bg"));
-            harbour_shell::grid::draw_app_frame(c, harbour_shell::grid::app_frame().y(), tm.get_color("foreground"), None);
+            harbour_shell::grid::draw_app_frame(c, harbour_shell::grid::app_frame().y(), tm.get_color("foreground"), tm.relief().map(|_| tm.get_color("list_bg")));
             let r = harbour_shell::grid::app_content();
             editor.draw(c, fs, tm, r.x(), r.y(), r.width(), r.height())
         }

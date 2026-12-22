@@ -1408,7 +1408,7 @@ impl Home {
     }
 
     pub fn draw(&self, c: &mut Canvas, assets: &mut AssetStore, fs: &FontSystem, tm: &ThemeManager) {
-        let ink = tm.get_color("foreground");
+        let ink = tm.get_color("desk_ink");
         // The selected tile uses the palette's otherwise unused grey (tile_sel_bg), not the white.
         let sel_bg = tm.get_color("tile_sel_bg");
         // Selection does not invert anything: the plate changes, the icon and the name keep their colours.
@@ -1418,7 +1418,11 @@ impl Home {
         // Backdrop: a faint dithered wash so the page has a ground, not a void.
         // (On a desk this wash is the desk itself.)
         let body = Rect::new(0, chrome::BAR_H, crate::chrome::screen_w(), crate::chrome::screen_h() - chrome::BAR_H as u32);
-        crate::dither::fill_two_tone(c, body, tm.get_color("home_bg"), tm.get_color("home_bg_alt"), crate::dither::Pattern::Quarter);
+        if tm.relief().is_some() {
+            ui::fill_rect(c, body, tm.get_color("desk_bg"));
+        } else {
+            crate::dither::fill_two_tone(c, body, tm.get_color("home_bg"), tm.get_color("home_bg_alt"), crate::dither::Pattern::Quarter);
+        }
         let tile_fill = tm.get_color("surface_sunken");
         let _faint = crate::launcher::widgets::secondary_ink(tm);
 

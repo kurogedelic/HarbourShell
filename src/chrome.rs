@@ -332,6 +332,10 @@ pub fn draw_menu_bar(c: &mut Canvas, assets: &mut AssetStore, fs: &FontSystem, t
     };
     c.set_draw_color(paper);
     let _ = c.fill_rect(Rect::new(0, 0, screen_w(), BAR_H as u32));
+    if let Some(rl) = tm.relief().filter(|_| st.bar_style == 0) {
+        ui::line(c, 0, 0, screen_w() as i32 - 1, 0, rl.light);
+        ui::line(c, 0, BAR_H - 2, screen_w() as i32 - 1, BAR_H - 2, rl.dark);
+    }
     ui::line(c, 0, BAR_H - 1, screen_w() as i32 - 1, BAR_H - 1, ink);
     draw_anchor(c, assets, 7, 2, ink, dim);
     let x = 22;

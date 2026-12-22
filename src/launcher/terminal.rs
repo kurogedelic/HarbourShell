@@ -608,10 +608,10 @@ impl Terminal {
     pub fn draw(&mut self, c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager) {
         self.fit();
         let ink = tm.get_color("foreground");
-        let paper = tm.get_color("widget_face_active");
+        let paper = tm.get_color("list_bg");
         let area = Rect::new(0, BAR_H, crate::chrome::screen_w(), crate::chrome::screen_h() - BAR_H as u32);
-        ui::fill_rect(c, area, paper);
-        crate::grid::draw_app_frame(c, crate::grid::app_frame().y(), ink, None);
+        ui::fill_rect(c, area, tm.get_color("widget_face_active"));
+        crate::grid::draw_app_frame(c, crate::grid::app_frame().y(), ink, Some(paper));
         let ((x0, y0), _, _) = layout();
         for (y, row) in self.vt.grid.iter().enumerate() {
             for (x, cell) in row.iter().enumerate() {

@@ -89,13 +89,15 @@ fn only_the_cardputer_size_has_a_boot_screen() {
 
 #[test]
 fn the_boot_screen_is_in_the_theme_harbour_is_set_to() {
-    // Theme 2 is Mobile (background #B1C594); the default (Amber) is orange.
+    // Theme 2 is Mobile (background #B1C594); the default (Multicolor) is light grey, Amber orange.
     let rgb = |v: u32| ((v >> 16) as i32, ((v >> 8) & 255) as i32, (v & 255) as i32);
     let near = |a: (i32, i32, i32), b: (i32, i32, i32)| (a.0 - b.0).abs() < 9 && (a.1 - b.1).abs() < 5 && (a.2 - b.2).abs() < 9;
     let mobile = run_cfg("mobile", "320x170", r#"{"harbour_theme": 2}"#);
     assert!(near(rgb(pixel(&mobile[0], 2, 2)), (0xB1, 0xC5, 0x94)), "{:06x}", pixel(&mobile[0], 2, 2));
     let inverted = run_cfg("mobile-inv", "320x170", r#"{"harbour_theme": 2, "harbour_theme_invert": 1}"#);
     assert!(near(rgb(pixel(&inverted[0], 2, 2)), (0x2A, 0x4B, 0x3D)), "{:06x}", pixel(&inverted[0], 2, 2));
-    let amber = run("amber", "320x170");
+    let multicolor = run("multicolor", "320x170");
+    assert!(near(rgb(pixel(&multicolor[0], 2, 2)), (0xDE, 0xDE, 0xDE)), "{:06x}", pixel(&multicolor[0], 2, 2));
+    let amber = run_cfg("amber", "320x170", r#"{"harbour_theme": 0}"#);
     assert!(near(rgb(pixel(&amber[0], 2, 2)), (0xE5, 0x8E, 0x2D)), "{:06x}", pixel(&amber[0], 2, 2));
 }

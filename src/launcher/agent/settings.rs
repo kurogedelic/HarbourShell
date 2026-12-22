@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 
-use crate::launcher::settings::{AUTO_LOCK_TIMES, DARK_TIMES, LOCK_DARK_TIMES, THEMES};
+use crate::launcher::settings::{appearance, CLASSIC, MULTICOLOR, AUTO_LOCK_TIMES, DARK_TIMES, LOCK_DARK_TIMES, THEMES};
 use crate::system::config::Config;
 use crate::system::Backend;
 
@@ -70,7 +70,7 @@ fn choice(v: &str, names: &[&str]) -> Result<i64, String> {
 }
 
 // The theme files' names (Amber is `theme-black.yaml`); one per entry of `THEMES`.
-const THEME_NAMES: [&str; 6] = ["black", "sky", "mobile", "terminal", "platinum", "classic"];
+const THEME_NAMES: [&str; 5] = ["black", "sky", "mobile", "terminal", "platinum"];
 const LOCK_STYLE_NAMES: [&str; 4] = ["wall", "world", "ascii", "7seg"];
 const ON_OFF: [&str; 2] = ["off", "on"];
 const BAR_NAMES: [&str; 3] = ["default", "black", "white"];
@@ -86,6 +86,7 @@ pub fn get(key: &str, sys: &dyn Backend, cfg: &Mutex<Config>) -> Result<String, 
         }
         "volume" => format!("{} (percent, 0-100)", sys.volume().map(|v| v.0 as i64).unwrap_or_else(|| cfg_get(cfg, "volume", 30))),
         "mute" => if sys.volume().map_or(false, |v| v.1) { "on" } else { "off" }.into(),
+        "theme" if cfg.lock().map_or(false, |c| appearance(&c) == MULTICOLOR) => "multicolor".into(),
         "theme" => THEME_NAMES[cfg_get(cfg, "harbour_theme", 0).clamp(0, THEMES.len() as i64 - 1) as usize].into(),
         "invert" => if cfg_get(cfg, "harbour_theme_invert", 0) == 1 { "on" } else { "off" }.into(),
         "statusbar" => BAR_NAMES[cfg_get(cfg, "harbour_statusbar", 0).clamp(0, 2) as usize].into(),
@@ -114,8 +115,13 @@ pub fn set(key: &str, value: &str, sys: &dyn Backend, cfg: &Mutex<Config>) -> Re
             cfg_put(cfg, "volume", v);
         }
         "mute" => sys.set_mute(parse_bool(value)?)?,
+        "theme" if value.trim().eq_ignore_ascii_case("multicolor") => {
+            cfg_put(cfg, "harbour_appearance", MULTICOLOR);
+            restyle = true;
+        }
         "theme" => {
             cfg_put(cfg, "harbour_theme", choice(value, &THEME_NAMES).or_else(|_| parse_int(value, 0, THEMES.len() as i64 - 1))?);
+            cfg_put(cfg, "harbour_appearance", CLASSIC);
             restyle = true;
         }
         "invert" => {

@@ -1,16 +1,18 @@
-# Ch.2 Themes: Settings > Display > Theme walks Amber -> Sky -> Mobile -> Terminal, then Invert.
+# Ch.2 Themes: Settings > Appearance > Theme (Classic) walks Amber -> Sky -> Mobile -> Terminal, then Invert.
 # theme-ui:N presses Left/Right on the Theme row like a person; theme:N[:invert] switches instantly.
+theme:0,wait:600
 goto:Settings,wait:600
 Return,wait:1200
+Down,wait:400
 Return,wait:1000
-# Display page: Brightness, Screen off, Lock screen, Theme -> row 3
-Down,Down,Down,wait:800
+# Appearance page: Appearance, Theme -> row 1
+Down,wait:800
 theme-ui:1,wait:1800
 theme-ui:2,wait:1800
 theme-ui:3,wait:1800
 theme-ui:0,wait:1500
-# Invert row sits below Theme + Title font; Return toggles it
-Down,Down,wait:600
+# Invert row sits right below Theme; Return toggles it
+Down,wait:600
 Return,wait:1800
 Return,wait:1500
 Escape,wait:600

@@ -928,10 +928,10 @@ impl LauncherApp for Files {
         self.scroll = self.scroll.min(self.rows().saturating_sub(self.shown_rows()));
         let (tm, fs) = (ctx.tm, ctx.fs);
         let ink = tm.get_color("foreground");
-        let paper = tm.get_color("widget_face_active");
+        let paper = tm.get_color("list_bg");
         let faint = crate::launcher::widgets::secondary_ink(tm);
         let line = tm.get_color("line");
-        let alt = tm.get_color("surface_alt");
+        let alt = if tm.relief().is_some() { tm.get_color("home_bg") } else { tm.get_color("surface_alt") };
         let soft = tm.get_color("accent_soft");
         ui::fill_rect(c, Rect::new(0, grid::BAR_H, grid::sw() as u32, (grid::sh() - grid::BAR_H) as u32), tm.get_color("home_bg"));
 

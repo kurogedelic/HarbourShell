@@ -186,13 +186,13 @@ pub fn theme_colors(path: &str) -> Option<Colors> {
 }
 
 /// The theme file Harbour uses with the settings in `config` (its config.json): `HARBOUR_THEME`,
-/// else the Theme setting and its Invert switch (relative to Harbour's folder).
+/// else the one set in Settings > Appearance (relative to Harbour's folder).
 pub fn configured_theme(config: &std::path::Path) -> String {
     if let Ok(t) = std::env::var("HARBOUR_THEME") {
         return t;
     }
     let c = crate::system::config::Config::load(config.to_path_buf());
-    crate::launcher::settings::theme_path(c.get_int("harbour_theme", 0), c.get_int("harbour_theme_invert", 0) == 1)
+    crate::launcher::settings::theme_file(&c)
 }
 
 /// Filled pixels inside the bar's frame for `fraction`.
