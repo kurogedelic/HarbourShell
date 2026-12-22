@@ -3891,11 +3891,15 @@ fn draw_title_bar(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, title: &st
     let tx = (w - tw) / 2;
     if focused {
         // A 1 px dither band from the close box to the name and on to the right edge.
-        let (x, y, s) = CLOSE_BOX;
+        let (x, _, s) = harbour_shell::launcher::desk::close_spot();
         let band = |c: &mut Canvas, x0: i32, x1: i32| {
             if let Some(rl) = relief.filter(|_| x1 > x0 + 1) {
                 // A fine grid: 1 px lines with 1 px holes between them, closed on every side.
-                let r = Rect::new(x0, 3 - up, ((x1 - x0 - 1) | 1) as u32, 11);
+                // The width is odd; the right-hand band keeps its right edge, so both ends of the
+                // bar sit 1 px inside the window, like the frame of what is in it.
+                let width = (x1 - x0 - 1) | 1;
+                let left = if x0 > tx { x1 - width } else { x0 };
+                let r = Rect::new(left, 3 - up, width as u32, 11);
                 harbour_shell::ui::fill_rect(c, r, rl.dark);
                 c.set_draw_color(rl.light);
                 for y in (r.y() + 1..r.bottom() - 1).step_by(2) {
@@ -3908,15 +3912,14 @@ fn draw_title_bar(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, title: &st
             }
         };
         band(c, x + s + 3, tx - 5);
-        band(c, tx + tw + 5, w - 3);
+        band(c, tx + tw + 5, if relief.is_some() { w - 1 } else { w - 3 });
     }
     // Every window shows its close box (it works without the focus too): in the fainter ink on a
     // window behind, like its name.
     let soft = harbour_shell::launcher::widgets::secondary_ink(tm);
     let mark = if focused { ink } else { soft };
     {
-        let (x, y, s) = CLOSE_BOX;
-        let y = y - up;
+        let (x, y, s) = harbour_shell::launcher::desk::close_spot();
         if let Some(rl) = relief.filter(|_| focused) {
             let r = Rect::new(x + 1, y + 1, s as u32 - 2, s as u32 - 2);
             harbour_shell::ui::fill_rect(c, r, tm.get_color("widget_face"));
@@ -3929,7 +3932,10 @@ fn draw_title_bar(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, title: &st
             harbour_shell::ui::line(c, x + s - 3, y + 2, x + 2, y + s - 3, mark);
         }
     }
-    fs.draw_display_text(c, tx, 1 - up, &text, if focused { ink } else { soft });
+    // The text font (Japanese) is drawn a pixel above the asked row and fills its 12 rows: in a
+    // raised bar that would cut its top off at the window's edge, so it starts on the first row.
+    let top = if relief.is_some() && !fs.has_display_face(&text) { 1 } else { 1 - up };
+    fs.draw_display_text(c, tx, top, &text, if focused { ink } else { soft });
 }
 
 /// The resize mark of a flexible window, in its bottom-right corner (desk coordinates). An app that

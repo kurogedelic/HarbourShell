@@ -1978,7 +1978,7 @@ fn choice_spec(page: &Page, row: usize, look: Look) -> Option<ChoiceSpec> {
 /// pixel clear of the frame, and the shadow below it a pixel clear of the row's rule.
 fn choice_rect(area: &Rect) -> Rect {
     let right = area.x() + area.width() as i32 - 8;
-    Rect::new(right - 100, area.y() + (area.height() as i32 - 15) / 2, 100, 15)
+    Rect::new(right - 100, area.y() + (area.height() as i32 - 17) / 2, 100, 17)
 }
 
 fn pane_rect(content: &Rect) -> Rect {
@@ -2054,11 +2054,11 @@ fn draw_panel_row(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, r: &Row, i
             reg.push((Rect::new(bx - 2, area.y(), (20 + fs.measure_text(&label)) as u32, area.height()), Hit::Check(idx)));
         }
         Val::Arrow => {
-            // 14 px either side of the label, and 16 px high: a pixel clear of the label above and
-            // below. The 20 px row has room for that and a 2 px ring round the selected button
+            // 14 px either side of the label, and 17 px high (12 px of Japanese with air round
+            // it). The 2 px ring round the selected button lands on the rules above and below
             // (the heavy double ring of a dialog's default button would need 3 px).
             let w = (fs.measure_display_text(&i18n::tr_s(&r.label)) + 28).max(64) as u32;
-            let b = Rect::new(left + 3, mid - 8, w, 16);
+            let b = Rect::new(left + 3, mid - 9, w, 17);
             if selected {
                 widgets::rounded_frame(c, Rect::new(b.x() - 2, b.y() - 2, b.width() + 4, b.height() + 4), ink);
             }

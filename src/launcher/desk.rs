@@ -35,6 +35,16 @@ pub const SHADOW: i32 = 1;
 pub const GRIP: i32 = 10;
 /// The close box at the left of a title bar (window coordinates).
 pub const CLOSE_BOX: (i32, i32, i32) = (3, 3, 10);
+/// Where the close box is drawn and hit (x, y, side). In a raised frame it sits `TITLE_UP` higher
+/// 2 px further left and 1 px larger, level with the grid beside it.
+pub fn close_spot() -> (i32, i32, i32) {
+    let (x, y, s) = CLOSE_BOX;
+    if border() > 1 {
+        (x - 2, y - TITLE_UP, s + 1)
+    } else {
+        (x, y, s)
+    }
+}
 /// A press on the title strip turns into a move once the pointer has gone this far.
 const DRAG_SLOP: i32 = 3;
 /// Where new windows go: each one this much right and down of the last.
@@ -429,8 +439,7 @@ pub fn on_close_box<T>(d: &Desk<T>, id: WinId, x: i32, y: i32) -> bool {
 
 /// The close box of a window whose inside is `r` (desk coordinates), a little larger to hit.
 pub fn close_box(r: Rect) -> Rect {
-    let (x, y, s) = CLOSE_BOX;
-    let y = if border() > 1 { y - TITLE_UP } else { y };
+    let (x, y, s) = close_spot();
     Rect::new(r.x() + x, r.y() + y, s as u32, s as u32)
 }
 

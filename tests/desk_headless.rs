@@ -143,13 +143,13 @@ fn a_folder_opens_in_a_window_and_its_apps_in_windows_of_their_own() {
 #[test]
 fn a_window_behind_closes_from_its_own_close_box() {
     // Files opens at the top-left of the free area and Calendar cascades over it: Files' close box
-    // (drawn on every window) stays in view at (22, 33) and closes Files without touching Calendar.
+    // (drawn on every window) stays in view at (16, 33) and closes Files without touching Calendar.
     run(
         "back-close",
         "800x480",
         "wait:200,goto:files,Return,wait:900,click:300:470,wait:100,\
          goto:calendar,Return,wait:900,expect:screen=calendar&windows=2,\
-         click:22:33,wait:900,expect:screen=calendar&windows=1",
+         click:16:33,wait:900,expect:screen=calendar&windows=1",
     );
 }
 
