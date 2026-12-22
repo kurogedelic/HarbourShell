@@ -37,6 +37,7 @@ use crate::grid;
 use crate::launcher::i18n;
 use crate::launcher::app::{AppAction, Ctx, LauncherApp};
 use crate::launcher::apps::imageviewer;
+use crate::launcher::apps::palette32::{self, Pix};
 use crate::launcher::apps::tone;
 use crate::launcher::lineedit::LineEdit;
 use crate::launcher::widgets::{self, contains, BtnState, Dropdown, MenuItem, PointerEvent, ProgressBar, SbPart, ScrollBar};
@@ -290,7 +291,7 @@ struct Loading {
 enum Img {
     Pending,
     Failed,
-    Ready { w: i32, h: i32, runs: tone::ToneRuns },
+    Ready(Pix),
 }
 
 struct ImgJob {
@@ -327,7 +328,7 @@ pub struct Browser {
     history: NamedList,
     images: HashMap<String, Img>,
     img_job: Option<ImgJob>,
-    viewer: Option<(String, Option<Result<(i32, i32, tone::ToneRuns), String>>)>,
+    viewer: Option<(String, Option<Result<Pix, String>>)>,
     hover: Option<Focus>,
     pressed: u8,
     /// The toolbar stays shown (the user's choice in the menu, remembered); else it only shows while
@@ -774,10 +775,7 @@ impl Browser {
     // ---- images
 
     fn open_viewer(&mut self, u: String, bytes: Vec<u8>) {
-        let r = imageviewer::decode_bytes(&bytes, view_w() as u32, self.vh() as u32).map(|p| {
-            let runs = tone::build(&p, tone::DEFAULT, 0, 0);
-            (p.w as i32, p.h as i32, runs)
-        });
+        let r = imageviewer::decode_bytes(&bytes, view_w() as u32, self.vh() as u32).map(|p| palette32::build(&p));
         self.viewer = Some((u, Some(r)));
         self.dirty = true;
     }
@@ -810,10 +808,7 @@ impl Browser {
                     let job = self.img_job.take().unwrap();
                     let entry = match r {
                         Ok(resp) if resp.body.len() as u64 <= fetch::IMAGE_MAX && !resp.body.is_empty() => match imageviewer::decode_bytes(&resp.body, job.max.0 as u32, job.max.1 as u32) {
-                            Ok(p) => {
-                                let runs = tone::build(&p, tone::DEFAULT, 0, 0);
-                                Img::Ready { w: p.w as i32, h: p.h as i32, runs }
-                            }
+                            Ok(p) => Img::Ready(palette32::build(&p)),
                             Err(_) => Img::Failed,
                         },
                         _ => Img::Failed,
@@ -1481,7 +1476,14 @@ impl LauncherApp for Browser {
         self.drew_busy = false;
         let (tm, fs) = (ctx.tm, ctx.fs);
         let ink = tm.get_color("foreground");
-        let paper = tm.get_color("widget_face_active");
+        // Bars and cards are drawn on `face`; the page on white paper, or on its own colour.
+        let face = tm.get_color("widget_face_active");
+        let paper = tm.get_color("list_bg");
+        // Multicolor shows pages in 32 colours; Classic and grey panels in the theme's tones.
+        let colour = tm.relief().is_some();
+        let ramp = if colour { None } else { Some(tone::theme_ramp(tm)) };
+        let page_colours = self.page.as_ref().filter(|_| colour && self.viewer.is_none()).map(|p| p.colours).unwrap_or_default();
+        let paper = page_colours.bg.map_or(paper, palette32::colour);
         let faint = crate::launcher::widgets::secondary_ink(tm);
         let line = tm.get_color("line");
         let sunken = tm.get_color("surface_sunken");
@@ -1517,9 +1519,9 @@ impl LauncherApp for Browser {
         }
         if let Some((_, state)) = &self.viewer {
             match state {
-                Some(Ok((w, h, runs))) => {
-                    let (ox, oy) = (view.x() + (view_w() - w) / 2, view.y() + (self.vh() - h) / 2);
-                    draw_runs(c, runs, ox, oy, &tone::theme_ramp(tm));
+                Some(Ok(pix)) => {
+                    let (ox, oy) = (view.x() + (view_w() - pix.w) / 2, view.y() + (self.vh() - pix.h) / 2);
+                    pix.draw(c, ox, oy, view, ramp.as_ref());
                 }
                 Some(Err(e)) => fs.draw_text(c, view.x() + 6, view.y() + 6, &chrome::fit_text(fs, &i18n::tr_s(&format!("Cannot show picture: {e}")), view_w() - 12), faint),
                 None => {
@@ -1533,27 +1535,52 @@ impl LauncherApp for Browser {
             let sel_link = if let Some(Focus::Link(l)) = sel { Some(l) } else { None };
             let ox = page_x();
             let oy = self.vy() + PAGE_Y - self.scroll;
+            // What lies behind the lines on screen, outer areas first.
+            let bands: Vec<(Rect, crate::gfx::Color)> = p
+                .bands
+                .iter()
+                .filter(|b| (colour || b.color.is_none()) && b.h > 0 && oy + b.y < self.vy() + self.vh() && oy + b.y + b.h > self.vy())
+                .map(|b| (Rect::new(ox + b.x, oy + b.y, b.w as u32, b.h as u32), b.color.map_or(sunken, palette32::colour)))
+                .collect();
+            for (r, col) in &bands {
+                ui::fill_rect(c, *r, *col);
+            }
+            let behind = |x: i32, y: i32| bands.iter().rev().find(|(r, _)| contains(*r, x, y)).map_or(paper, |b| b.1);
             for i in p.visible(self.scroll, self.scroll + self.vh()) {
                 let it = &p.items[i];
                 let (x, y) = (ox + it.x, oy + it.y);
                 if y + it.h < self.vy() || y > self.vy() + self.vh() {
                     continue;
                 }
+                // Ink that can be read where this item stands.
+                let under = behind(x, y + it.h / 2);
+                let ink = if colour { palette32::readable(ink, under, &[]) } else { ink };
                 match &it.kind {
                     ItemKind::Text { text, style } => {
                         let hot = it.link.is_some() && it.link == sel_link;
-                        if hot {
-                            ui::fill_rect(c, Rect::new(x - 1, y, it.w as u32 + 2, it.h as u32), ink);
+                        let mark = style.mark.filter(|_| colour).map(palette32::colour);
+                        if let Some(m) = mark {
+                            ui::fill_rect(c, Rect::new(x, y, it.w as u32, it.h as u32), m);
                         }
-                        let col = if hot { paper } else if style.mono { faint } else { ink };
-                        let col = if style.mono && !hot { ink } else { col };
+                        if hot {
+                            ui::fill_rect(c, Rect::new(x - 1, y, it.w as u32 + 2, it.h as u32), if colour { tm.get_color("select_bg") } else { ink });
+                        }
+                        let col = if hot {
+                            if colour { tm.get_color("select_fg") } else { paper }
+                        } else if colour {
+                            let own = style.color.or(if it.link.is_some() { page_colours.link.or(Some(palette32::LINK)) } else { page_colours.text });
+                            let rest: &[crate::gfx::Color] = if it.link.is_some() { &[palette32::colour(palette32::LINK), palette32::colour(palette32::LINK_ON_DARK)] } else { &[] };
+                            palette32::readable(own.map_or(ink, palette32::colour), mark.unwrap_or(under), rest)
+                        } else {
+                            ink
+                        };
                         if style.bold {
                             fs.draw_text_bold(c, x, y, text, col);
                         } else {
                             fs.draw_text(c, x, y, text, col);
                         }
                         if (style.underline || style.italic) && !hot {
-                            c.set_draw_color(if it.link.is_some() { ink } else { faint });
+                            c.set_draw_color(if colour { col } else if it.link.is_some() { ink } else { faint });
                             let uy = y + it.h - 1;
                             if style.italic && !style.underline {
                                 let mut xx = x;
@@ -1573,23 +1600,24 @@ impl LauncherApp for Browser {
                         ui::fill_rect(c, Rect::new(x, y, it.w as u32, it.h as u32), if it.h > 1 { line } else { ink });
                     }
                     ItemKind::Bar => ui::fill_rect(c, Rect::new(x, y, 2, it.h as u32), line),
-                    ItemKind::Bg => ui::fill_rect(c, Rect::new(x, y, it.w as u32, it.h as u32), sunken),
                     ItemKind::Img(k) => {
                         let im = &p.images[*k as usize];
                         let hot = it.link.is_some() && it.link == sel_link || sel == Some(Focus::Image(*k));
                         let r = Rect::new(x, y, it.w as u32, it.h as u32);
                         match self.images.get(&im.url) {
-                            Some(Img::Ready { w, h, runs }) if !im.placeholder => {
-                                draw_runs(c, runs, x + (it.w - w) / 2, y + (it.h - h) / 2, &tone::theme_ramp(tm));
+                            Some(Img::Ready(pix)) if !im.placeholder => {
+                                pix.draw(c, x + (it.w - pix.w) / 2, y + (it.h - pix.h) / 2, view, ramp.as_ref());
                                 if hot {
                                     ui::draw_rect_thick(c, r, ink);
                                 }
                             }
                             _ => {
+                                // An empty box in the theme's own tones, whatever the page's colour is.
+                                let ink = tm.get_color("foreground");
                                 ui::fill_rect(c, r, if hot { ink } else { sunken });
                                 ui::draw_rect(c, r, if hot { ink } else { line });
                                 if im.placeholder {
-                                    fs.draw_text(c, x + 2, y + 1, &im.alt, if hot { paper } else { ink });
+                                    fs.draw_text(c, x + 2, y + 1, &im.alt, if hot { face } else { ink });
                                 } else if let Some(Img::Failed) = self.images.get(&im.url) {
                                     fs.draw_text(c, x + 3, y + 1, "x", faint);
                                 }
@@ -1637,6 +1665,7 @@ impl LauncherApp for Browser {
         if let (false, Some(l)) = (self.bar(), &self.loading) {
             let g = Rect::new(view_x() + 1, self.vy() + 1, (view_w() - 2) as u32, 2);
             ui::fill_rect(c, g, paper);
+            let ink = if colour { palette32::readable(ink, paper, &[]) } else { ink };
             match l.progress.load(Ordering::Relaxed) {
                 fetch::UNKNOWN => {
                     let seg = 24;
@@ -1673,7 +1702,7 @@ impl LauncherApp for Browser {
         };
         if self.viewer.is_none() && !self.info {
             if let Some(msg) = msg {
-                ui::fill_rect(c, strip, paper);
+                ui::fill_rect(c, strip, face);
                 ui::fill_rect(c, Rect::new(strip.x(), strip.y(), strip.width(), 1), ink);
                 let mut room = strip.width() as i32 - 8;
                 if let Some(l) = &self.loading {
@@ -1693,7 +1722,7 @@ impl LauncherApp for Browser {
         if self.info {
             if let Some(p) = &self.page {
                 let card = Rect::new(view_x() + 8, self.vy() + 8, (view_w() - 16) as u32, (self.vh() - 16) as u32);
-                ui::fill_rect(c, card, paper);
+                ui::fill_rect(c, card, face);
                 ui::draw_rect(c, card, ink);
                 let room = card.width() as i32 - 12;
                 let title = if p.title.is_empty() { i18n::tr("(no title)").to_string() } else { p.title.clone() };
@@ -1740,19 +1769,6 @@ fn wrap_chars(s: &str, n: i32, rows: usize) -> Vec<String> {
         }
     }
     out
-}
-
-fn draw_runs(c: &mut Canvas, t: &tone::ToneRuns, ox: i32, oy: i32, ramp: &[crate::gfx::Color; tone::TONES]) {
-    c.set_draw_color(ramp[0]);
-    let _ = c.fill_rect(Rect::new(ox, oy, t.bounds.width(), t.bounds.height()));
-    for i in 1..tone::TONES {
-        if t.runs[i].is_empty() {
-            continue;
-        }
-        c.set_draw_color(ramp[i]);
-        let moved: Vec<Rect> = t.runs[i].iter().map(|r| Rect::new(r.x() + ox, r.y() + oy, r.width(), r.height())).collect();
-        let _ = c.fill_rects(&moved);
-    }
 }
 
 #[cfg(test)]

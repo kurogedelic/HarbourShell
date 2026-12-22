@@ -30,6 +30,7 @@ pub mod paint_model;
 pub mod recorder;
 pub mod sheet;
 pub mod timer;
+pub mod palette32;
 pub mod tone;
 pub mod yacht;
 pub mod yacht_synth;

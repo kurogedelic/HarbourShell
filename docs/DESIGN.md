@@ -123,6 +123,11 @@ Every list, table and panel is built from the same 1 px rules (`line`), so apps 
 * Terminal and Text Editor stay plain on purpose.
 
 ## Browser (`src/launcher/apps/browser.rs`, `browser/`)
+* **Colour:** a Multicolor theme shows pages in 32 colours (`apps/palette32.rs`: the colours of the icons plus four
+  vivid ones) on white paper: `bgcolor`, `text`, `link`, `<font color>`, `<mark>` and the colour and background of
+  `style` attributes, on the page, blocks and table cells, and pictures dithered to the palette. Text that could not be
+  read on its background gets another ink. `<style>` sheets are not read, and reader view has no page colours. Classic
+  and grey panels draw the theme's tones.
 * A graphical, text-first browser (no JavaScript, almost no CSS). Rows: toolbar (16 px: Back, Next, Go/Stop buttons and the address
   field), page viewport 128 px (8 rows, scroll bar at x = 312), no footer: a one-row overlay at the bottom of the page appears only for the link target, loading (`ProgressBar`) or a message, and the title lives in menu > Page info (title, URL, charset, size, counts). Text is M+ 12
   on a 304 px column, 14 px lines; Japanese wraps between characters.
