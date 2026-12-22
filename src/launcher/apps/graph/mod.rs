@@ -622,7 +622,7 @@ impl Graph {
 
     fn write(&mut self, path: &Path) -> AppAction {
         let path = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("graph")) { path.to_path_buf() } else { path.with_extension("graph") };
-        let res = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&path, self.doc.to_text(self.t)));
+        let res = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| crate::launcher::fileops::save_file(&path, self.doc.to_text(self.t).as_bytes()));
         match res {
             Ok(()) => {
                 self.path = Some(path.clone());

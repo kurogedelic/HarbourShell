@@ -631,7 +631,7 @@ impl Paint {
     }
 
     fn write(&mut self, path: &Path, then: Pending) -> AppAction {
-        let res = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(path, self.bm.to_png()));
+        let res = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| crate::launcher::fileops::save_file(path, &self.bm.to_png()));
         match res {
             Ok(()) => {
                 self.path = Some(path.to_path_buf());

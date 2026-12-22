@@ -511,7 +511,7 @@ impl SheetApp {
         if let Some(d) = self.path.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        match std::fs::write(&self.path, self.sheet.to_csv()) {
+        match fileops::save_file(&self.path, self.sheet.to_csv().as_bytes()) {
             Ok(()) => {
                 self.dirty = false;
                 AppAction::Toast(crate::launcher::i18n::tr_s(&format!("Saved {}", self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())))

@@ -1749,7 +1749,7 @@ fn main() -> Result<(), String> {
                                     .parent()
                                     .map(|d| std::fs::create_dir_all(d))
                                     .unwrap_or(Ok(()))
-                                    .and_then(|_| std::fs::write(&path, editor.text_for_save()));
+                                    .and_then(|_| fileops::save_file(&path, editor.text_for_save().as_bytes()));
                                 match written {
                                     Ok(()) => {
                                         note_path = path;
@@ -3564,7 +3564,7 @@ fn save_note(editor: &mut TextEditor, path: &Path, toast: &mut Option<Toast>) {
         let _ = std::fs::create_dir_all(d);
     }
     let until = Instant::now() + Duration::from_millis(1200);
-    match std::fs::write(path, editor.text_for_save()) {
+    match fileops::save_file(path, editor.text_for_save().as_bytes()) {
         Ok(()) => {
             editor.mark_clean();
             *toast = Some(Toast { text: harbour_shell::launcher::i18n::tr("Saved").into(), fraction: None, until });
