@@ -1,11 +1,11 @@
-# HarbourStack sample: three cards, buttons that go next / answer / put / repeat.
+# Stacks sample: three cards, buttons that go next / answer / put / repeat.
 stack "Harbour Demo" 320 154
 script:
 on openStack
 end openStack
 endscript
 background "Main"
-field "title" 8 6 304 20 locked text "Welcome to HarbourStack"
+field "title" 8 6 304 20 locked text "Welcome to Stacks"
 field "out" 8 36 304 56 locked
 card "Hello"
 bgtext "title" "Card 1: Hello"

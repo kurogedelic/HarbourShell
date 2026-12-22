@@ -1,4 +1,4 @@
-//! HarbourStack: a small HyperCard-style player. A stack of cards with buttons and fields, and
+//! Stacks: a small HyperCard-style player. A stack of cards with buttons and fields, and
 //! scripts in a limited HyperTalk ([`parse`], [`vm`]).
 //!
 //! Stacks are read from Harbour's text format ([`stack`], `.hstack`). Keys: Left / Right go to the
@@ -326,7 +326,7 @@ impl LauncherApp for HarbourStackApp {
     }
 
     fn describe(&self) -> String {
-        format!("HarbourStack \"{}\" card {} of {} (\"{}\")", self.w.stack.name, self.w.cur + 1, self.w.stack.cards.len(), self.w.stack.cards[self.w.cur].name)
+        format!("Stacks \"{}\" card {} of {} (\"{}\")", self.w.stack.name, self.w.cur + 1, self.w.stack.cards.len(), self.w.stack.cards[self.w.cur].name)
     }
 
     fn help(&self) -> Vec<(String, String)> {

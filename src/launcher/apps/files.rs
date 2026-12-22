@@ -344,7 +344,7 @@ impl Files {
             rows.push("Paint".into());
         }
         if stack_installed() {
-            rows.push("HarbourStack".into());
+            rows.push("Stacks".into());
         }
         let title = format!("Open \"{}\" with:", e.name);
         self.modal = Some(Dialog::new(DialogKind::Pick(ListPicker::new(&title, rows).with_button("Open")), Ask::OpenWith(p)));
@@ -454,7 +454,7 @@ impl Files {
                     names.push("Paint");
                 }
                 if stack_installed() {
-                    names.push("HarbourStack");
+                    names.push("Stacks");
                 }
                 if let Some(n) = names.get(i) {
                     return AppAction::Open { app: Some((*n).to_string()), path };
@@ -893,7 +893,7 @@ fn wrap_chars(fs: &crate::font::FontSystem, s: &str, w: i32, max: usize) -> Vec<
 
 /// "Edit in Paint" / "Open With > Paint" only exist when the Paint app is registered.
 pub fn stack_installed() -> bool {
-    crate::launcher::apps::REGISTRY.iter().any(|d| d.name == "HarbourStack")
+    crate::launcher::apps::REGISTRY.iter().any(|d| d.name == "Stacks")
 }
 
 pub fn paint_installed() -> bool {

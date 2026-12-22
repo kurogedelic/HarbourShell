@@ -1,5 +1,6 @@
 [Desktop Entry]
-Name=HarbourStack
+Name=Stacks
+Name[ja]=スタック
 Exec=harbour:harbourstack
 Icon=icon.png
 Terminal=false

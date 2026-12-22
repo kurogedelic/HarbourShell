@@ -54,7 +54,7 @@ pub const REGISTRY: &[AppDef] = &[
     AppDef { id: "infoscope", name: "Infoscope", make: infoscope::make },
     AppDef { id: "yacht", name: "Yacht", make: yacht::make },
     AppDef { id: "harbourtalk", name: "HarbourTalk", make: harbourtalk::make },
-    AppDef { id: "harbourstack", name: "HarbourStack", make: harbourstack::make },
+    AppDef { id: "harbourstack", name: "Stacks", make: harbourstack::make },
 ];
 
 #[cfg(test)]

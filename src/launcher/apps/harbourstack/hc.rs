@@ -628,7 +628,7 @@ mod tests {
         std::fs::write(&f, fixture::build()).unwrap();
         let mut a = crate::launcher::apps::harbourstack::make();
         a.open_path(&f).unwrap();
-        assert_eq!(a.describe(), "HarbourStack \"Stack\" card 1 of 2 (\"First\")");
+        assert_eq!(a.describe(), "Stacks \"Stack\" card 1 of 2 (\"First\")");
     }
 
     #[test]

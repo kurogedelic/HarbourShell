@@ -63,6 +63,7 @@ const LEGACY: &[(&str, &str)] = &[
     ("Browser", "browser"),
     ("Calendar", "calendar"),
     ("Interceptor", "interceptor"),
+    ("HarbourStack", "harbourstack"),
 ];
 
 impl Builtin {

@@ -1,4 +1,4 @@
-//! Japanese text for HarbourStack (the app's own name stays "HarbourStack" in every language).
+//! Japanese text for Stacks (`Name[ja]=スタック` in `apps/harbourstack/harbourstack.desktop`).
 pub const JA: &[(&str, &str)] = &[
     ("Next card", "次のカード"),
     ("Previous card", "前のカード"),

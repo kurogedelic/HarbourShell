@@ -34,7 +34,7 @@ impl OpenKind {
             OpenKind::Image => "Images",
             OpenKind::Sheet => "Sheet",
             OpenKind::Music => "Music",
-            OpenKind::Stack => "HarbourStack",
+            OpenKind::Stack => "Stacks",
         }
     }
 }
