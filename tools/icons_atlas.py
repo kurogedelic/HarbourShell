@@ -20,7 +20,7 @@ Each set has, in assets/icons-src/ (32 x 32 px cells, 8 per row):
         colour   apps/<id>/icons/color.png    assets/images/<folder>/color/<Name>.png
         mono     apps/<id>/icon.png           assets/images/<folder>/<Name>.png
   icons_atlas.py check  <set>|all [--mono]   what is still to draw, drawings that leave the safe area or cover the
-                                             band, half-transparent pixels and colours almost like a common one
+                                             band, half-transparent pixels (but the shadow) and colours almost like a common one
   icons_atlas.py names  <set>|all [--mono]   every cell and the file it is written to
   icons_atlas.py guide  <set>|all            writes <set>-guide.png
   icons_atlas.py grow   <set>|all            makes the atlases as high as the list needs, keeping the drawing
@@ -36,6 +36,8 @@ SIZE, COLS = 32, 8
 SETS = ("apps", "files", "system")
 # Where the shell writes a document's extension (src/launcher/docicon.rs, BAND): x, y, width, height in the cell.
 BAND = (8, 18, 16, 8)
+# Black at this alpha is a drop shadow; nothing else may be half-transparent.
+SHADOW = 128
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 src = os.path.join(root, "assets", "icons-src")
 
@@ -149,16 +151,19 @@ def check(s):
             if any(sum(p[:3]) < 600 or p[3] < 128 for p in (c.getpixel((x + dx, y + dy)) for dx in range(w - 1) for dy in range(h - 1))):
                 print(f"  {n}: something is drawn where the extension goes")
         x0, y0 = corner(i)
+        alpha, near = [], []
         for y in range(SIZE):
             for x in range(SIZE):
-                r, g, b, a = c.getpixel((x, y))
-                at = f"  {n}: ({x0 + x},{y0 + y})"
-                if 0 < a < 255:
-                    print(f"{at} alpha {a}, should be {'255' if a >= 128 else '0'}")
-                if a >= 128 and used[(r, g, b)] < 20 and common:
-                    near = min(common, key=lambda q: sum((v - w) ** 2 for v, w in zip(q, (r, g, b))))
-                    if max(abs(v - w) for v, w in zip(near, (r, g, b))) <= 24:
-                        print("%s #%02x%02x%02x, almost #%02x%02x%02x" % (at, r, g, b, *near))
+                *rgb, a = c.getpixel((x, y))
+                if 0 < a < 255 and (a != SHADOW or any(rgb)):
+                    alpha.append(f"({x0 + x},{y0 + y}) {a}")
+                if a == 255 and used[tuple(rgb)] < 20 and common:
+                    q = min(common, key=lambda q: sum((v - w) ** 2 for v, w in zip(q, rgb)))
+                    if max(abs(v - w) for v, w in zip(q, rgb)) <= 24:
+                        near.append("(%d,%d) #%02x%02x%02x/#%02x%02x%02x" % (x0 + x, y0 + y, *rgb, *q))
+        for what, l in (("half-transparent, and not the black shadow", alpha), ("almost a common colour", near)):
+            if l:
+                print(f"  {n}: {len(l)} px {what}: {', '.join(l[:6])}{' ...' if len(l) > 6 else ''}")
 
 
 def show_names(s):
