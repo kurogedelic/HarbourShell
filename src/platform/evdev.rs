@@ -23,14 +23,16 @@ const SIGKILL_AFTER: Duration = Duration::from_millis(2500);
 
 const EV_KEY: u16 = 1;
 
+/// The Cardputer Zero's built-in keyboard.
+pub const CARDPUTER_KEYBOARD: &str = "/dev/input/by-path/platform-3f804000.i2c-event";
+
 /// Find the keyboard event device.
 pub fn find_keyboard() -> Option<String> {
     if let Ok(p) = std::env::var("HARBOUR_EVDEV") {
         return Some(p);
     }
-    let by_path = "/dev/input/by-path/platform-3f804000.i2c-event";
-    if std::path::Path::new(by_path).exists() {
-        return Some(by_path.to_string());
+    if std::path::Path::new(CARDPUTER_KEYBOARD).exists() {
+        return Some(CARDPUTER_KEYBOARD.to_string());
     }
     for i in 0..16 {
         let name = std::fs::read_to_string(format!("/sys/class/input/event{i}/device/name"))

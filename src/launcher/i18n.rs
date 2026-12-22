@@ -83,6 +83,7 @@ pub const JA: &[(&str, &str)] = &[
     ("Backlight off", "ライトを消す"),
     ("Black screen", "黒い画面"),
     ("Lock screen off", "ロック画面オフ"),
+    ("Hold Tab to unlock", "Tab長押しで解除"),
     ("Theme", "テーマ"),
     ("Appearance", "アピアランス"),
     ("Multicolor", "マルチカラー"),

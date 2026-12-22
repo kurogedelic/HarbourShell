@@ -486,6 +486,8 @@ fn main() -> Result<(), String> {
         }
     }
     let _ = &tx;
+    #[cfg(target_os = "linux")]
+    lock::set_hold_tab(std::path::Path::new(harbour_shell::platform::evdev::CARDPUTER_KEYBOARD).exists());
 
     // Background status poller (battery + Wi-Fi) for the menu strip.
     let status = Arc::new(Mutex::new(StatusView::default()));

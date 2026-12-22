@@ -2,10 +2,13 @@
 //! a wall clock (an analog dial in a dithered bezel, hanging on the desktop), World Clock (the
 //! map with the night side), a full-screen ASCII-art clock and a big 7-segment clock. The date
 //! and the battery are optional (`harbour_lock_date`, `harbour_lock_battery`). The menu strip
-//! stays as everywhere; scrolling (wheel or Up / Down) fills the unlock chip.
+//! stays as everywhere; scrolling (wheel or Up / Down) fills the unlock chip, and
+//! holding Tab unlocks at once (the hint says so on the Cardputer).
 //!
 //! The old dot-matrix HH:MM beside the analog clock is gone as a style of its own: the 7-segment
 //! clock is the big digital face now, and its 5x7 glyphs live on as the ASCII clock's font.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, Datelike, Local, Timelike};
 use crate::gfx::Color;
@@ -295,15 +298,27 @@ fn date_line(now: DateTime<Local>) -> String {
     }
 }
 
+/// The Cardputer has no wheel to scroll up with: there the hint names the held Tab.
+static HOLD_TAB: AtomicBool = AtomicBool::new(false);
+
+/// Set once at startup (true on the Cardputer's own keyboard).
+pub fn set_hold_tab(on: bool) {
+    HOLD_TAB.store(on, Ordering::Relaxed);
+}
+
+fn unlock_hint() -> &'static str {
+    i18n::tr(if HOLD_TAB.load(Ordering::Relaxed) { "Hold Tab to unlock" } else { "Scroll up to unlock" })
+}
+
 /// The x where the unlock chip starts (it is right-aligned at RIGHT).
 fn unlock_left(fs: &FontSystem) -> i32 {
-    RIGHT - (4 + 9 + 5 + fs.measure_text(i18n::tr("Scroll up to unlock")) + 5)
+    RIGHT - (4 + 9 + 5 + fs.measure_text(unlock_hint()) + 5)
 }
 
 /// The unlock chip, right-aligned at `right`: a padlock and the hint on an ink plate. As the user
 /// scrolls, the plate turns over to the face tone from the left (the chip is its own gauge).
 fn unlock_chip(c: &mut Canvas, fs: &FontSystem, ink: &Inks, right: i32, y: i32, unlock: f32) {
-    let hint = i18n::tr("Scroll up to unlock");
+    let hint = unlock_hint();
     let w = 4 + 9 + 5 + fs.measure_text(hint) + 5;
     let r = Rect::new(right - w, y, w as u32, CHIP_H as u32);
     let content = |c: &mut Canvas, fg: Color| {
@@ -498,7 +513,7 @@ fn draw_ascii(c: &mut Canvas, fs: &FontSystem, tm: &ThemeManager, ink: &Inks, no
     let n = 16;
     let k = (n as f32 * unlock.clamp(0.0, 1.0)).round() as usize;
     let gauge = format!("[{}{}]", "#".repeat(k), ".".repeat(n - k));
-    let hint = i18n::tr("Scroll up to unlock");
+    let hint = unlock_hint();
     let cols = (n + 2) + 1 + cells(hint);
     let g0 = 1 + inner.saturating_sub(cols) / 2;
     put(c, g0, 10, &gauge, if unlock > 0.0 { ink.face } else { ink.faint });
