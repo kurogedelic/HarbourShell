@@ -306,6 +306,16 @@ pub fn draw_battery(c: &mut Canvas, assets: &mut AssetStore, x: i32, y: i32, per
     status_icon(c, assets, Icon::Battery, frame, x, y, ink, dim);
 }
 
+/// The 12 px icons of the menu strip take rows 1..=12: the strip's face is rows 1..=13, between
+/// the highlight and the edge lines below, and Japanese letters take the same rows.
+const BAR_ICON_Y: i32 = 1;
+
+/// Text in the menu strip, in the middle of it: Latin capitals on rows 3..=11, and Japanese a pixel
+/// higher than the font would put it, as `draw_display_text` does for the app name next to it.
+fn draw_bar_text(c: &mut Canvas, fs: &FontSystem, x: i32, text: &str, ink: crate::gfx::Color) {
+    fs.draw_text(c, x, if text.is_ascii() { 1 } else { 0 }, text, ink);
+}
+
 /// 16 px menu strip: anchor, the current context title, and on the
 /// right Wi-Fi, battery and clock (real values, never invented).
 pub fn draw_menu_bar(c: &mut Canvas, assets: &mut AssetStore, fs: &FontSystem, tm: &ThemeManager, context: &str, st: &StatusView) {
@@ -337,7 +347,7 @@ pub fn draw_menu_bar(c: &mut Canvas, assets: &mut AssetStore, fs: &FontSystem, t
         ui::line(c, 0, BAR_H - 2, screen_w() as i32 - 1, BAR_H - 2, rl.dark);
     }
     ui::line(c, 0, BAR_H - 1, screen_w() as i32 - 1, BAR_H - 1, ink);
-    draw_anchor(c, assets, 7, 2, ink, dim);
+    draw_anchor(c, assets, 7, BAR_ICON_Y, ink, dim);
     let x = 22;
 
     if st.bare {
@@ -356,30 +366,30 @@ pub fn draw_menu_bar(c: &mut Canvas, assets: &mut AssetStore, fs: &FontSystem, t
     right -= 9;
     if st.battery.is_some() || st.charging {
         right -= 12;
-        draw_battery(c, assets, right, 2, st.battery, st.charging, ink, dim);
+        draw_battery(c, assets, right, BAR_ICON_Y, st.battery, st.charging, ink, dim);
         right -= 4;
         if let Some(p) = st.battery {
             let t = format!("{p}%");
             let w = fs.measure_text(&t);
             right -= w;
-            fs.draw_text(c, right, 1, &t, ink);
+            draw_bar_text(c, fs, right, &t, ink);
             right -= 9;
         }
     }
     right -= 12;
     if st.ethernet {
-        status_icon(c, assets, Icon::Ethernet, 0, right, 2, ink, dim);
+        status_icon(c, assets, Icon::Ethernet, 0, right, BAR_ICON_Y, ink, dim);
     } else {
-        draw_wifi(c, assets, right, 2, st.wifi, st.wifi_radio, ink, dim);
+        draw_wifi(c, assets, right, BAR_ICON_Y, st.wifi, st.wifi_radio, ink, dim);
     }
     right -= 4;
     right -= 12;
-    status_icon(c, assets, if st.online { Icon::Globe } else { Icon::GlobeDisabled }, 0, right, 2, ink, dim);
+    status_icon(c, assets, if st.online { Icon::Globe } else { Icon::GlobeDisabled }, 0, right, BAR_ICON_Y, ink, dim);
     if let Some((p, muted)) = st.volume {
         use statusbar::speaker_frame as f;
         let frame = if muted { f::MUTE } else if p == 0 { f::F0 } else if p <= 50 { f::F1 } else { f::F2 };
         right -= 15;
-        status_icon(c, assets, Icon::Speaker, frame, right, 2, ink, dim);
+        status_icon(c, assets, Icon::Speaker, frame, right, BAR_ICON_Y, ink, dim);
     }
     right -= 8;
     if !st.ime.is_empty() {
@@ -387,7 +397,7 @@ pub fn draw_menu_bar(c: &mut Canvas, assets: &mut AssetStore, fs: &FontSystem, t
         let w = fs.measure_text(&st.ime).max(6) + 6;
         right -= w;
         ui::fill_rect(c, Rect::new(right, 1, w as u32, (BAR_H - 3) as u32), ink);
-        fs.draw_text(c, right + 3, 1, &st.ime, paper);
+        draw_bar_text(c, fs, right + 3, &st.ime, paper);
         right -= 6;
     }
 
@@ -399,7 +409,7 @@ pub fn draw_menu_bar(c: &mut Canvas, assets: &mut AssetStore, fs: &FontSystem, t
     }
     for (label, (x0, _)) in st.menus.iter().zip(menu_heading_spans(fs, context, &st.menus)) {
         if x0 + 8 < right {
-            fs.draw_text(c, x0 + 6, 1, &crate::launcher::i18n::tr_s(label), ink);
+            draw_bar_text(c, fs, x0 + 6, &crate::launcher::i18n::tr_s(label), ink);
         }
     }
 }
