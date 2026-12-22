@@ -172,6 +172,31 @@ fn files_of_the_desk_folder_stand_on_the_desk_and_open() {
 }
 
 #[test]
+fn a_desk_file_opened_into_an_app_with_unsaved_work_asks_first() {
+    // Sheet holds an unsaved number while other.csv is opened from the desk: the window comes to the
+    // front with "Save changes?". Esc keeps the sheet; D (Don't Save) then opens the file.
+    run_checked(
+        "desk-unsaved",
+        "800x480",
+        "wait:1500,goto:mine.csv,Return,wait:900,expect:has=mine.csv&windows=1,\
+         text:9,Return,wait:200,expect:has=unsaved,\
+         click:20:400,wait:300,expect:screen=home,goto:other.csv,Return,wait:900,expect:has=mine.csv&has=unsaved&windows=1,\
+         Escape,wait:200,expect:has=mine.csv&has=unsaved,\
+         click:20:400,wait:300,expect:screen=home,goto:other.csv,Return,wait:900,D,wait:300,expect:has=other.csv&windows=1",
+        None,
+        &|d| {
+            std::fs::create_dir_all(d.join("desktop")).unwrap();
+            std::fs::write(d.join("desktop").join("mine.csv"), "1\n").unwrap();
+            std::fs::write(d.join("desktop").join("other.csv"), "2\n").unwrap();
+        },
+        &|d| {
+            assert_eq!(std::fs::read_to_string(d.join("desktop/mine.csv")).unwrap(), "1\n");
+            assert_eq!(std::fs::read_to_string(d.join("desktop/other.csv")).unwrap(), "2\n");
+        },
+    );
+}
+
+#[test]
 fn a_right_click_opens_a_menu_at_the_pointer_even_where_a_window_has_no_context_menu() {
     // Settings and the Calculator have no context menu of their own: on the desk the window's menu
     // opens where the pointer is (not from the strip); on empty desk and on an icon the Home menu does.

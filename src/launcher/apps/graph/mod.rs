@@ -150,8 +150,15 @@ enum Ask {
     Preset,
     SaveAs,
     Open,
-    /// "Save changes?" before leaving.
+    /// "Save changes?" before leaving or opening another file.
     Unsaved,
+}
+
+/// What waits for "Save changes?" (and for the Save panel, when the graph has no file yet).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Next {
+    Quit,
+    File(PathBuf),
 }
 
 pub struct Graph {
@@ -182,7 +189,7 @@ pub struct Graph {
     coalesce: Option<String>,
     path: Option<PathBuf>,
     dirty: bool,
-    quit_after_save: bool,
+    then: Option<Next>,
     modal: Option<Dialog<Ask>>,
     /// A short note over the maximized canvas ("k = 5").
     flash: Option<(String, Instant)>,
@@ -260,7 +267,7 @@ impl Graph {
             coalesce: None,
             path: None,
             dirty: false,
-            quit_after_save: false,
+            then: None,
             modal: None,
             flash: None,
         };
@@ -620,17 +627,38 @@ impl Graph {
             Ok(()) => {
                 self.path = Some(path.clone());
                 self.dirty = false;
-                if self.quit_after_save {
-                    return AppAction::Quit;
+                if let Some(next) = self.then.take() {
+                    return self.proceed(next);
                 }
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 AppAction::Toast(tr_s(&format!("Saved {name}")))
             }
             Err(e) => {
-                self.quit_after_save = false;
+                self.then = None;
                 AppAction::Toast(e.to_string())
             }
         }
+    }
+
+    /// Go on once the changes are saved or given up.
+    fn proceed(&mut self, next: Next) -> AppAction {
+        match next {
+            Next::Quit => {
+                self.dirty = false;
+                AppAction::Quit
+            }
+            Next::File(p) => match self.load_file(&p) {
+                Ok(()) => AppAction::None,
+                Err(e) => AppAction::Toast(e),
+            },
+        }
+    }
+
+    /// Ask "Save changes?", then do `next`.
+    fn ask_unsaved(&mut self, next: Next) {
+        self.editor = None;
+        self.then = Some(next);
+        self.modal = Some(Dialog::new(DialogKind::Card(UnsavedCard::new(&self.doc.title)), Ask::Unsaved));
     }
 
     fn save(&mut self) -> AppAction {
@@ -666,7 +694,8 @@ impl Graph {
         self.modal = Some(Dialog::new(DialogKind::Pick(p), Ask::Preset));
     }
 
-    fn load_file(&mut self, path: &Path) -> Result<(), String> {
+    /// The graph in a file, and its time. The last value is the file to save to (none for a CSV).
+    fn read_file(path: &Path) -> Result<(Doc, f64, Option<PathBuf>), String> {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         // A CSV (a Hardware sensor log) opens as a plot through its numbers; saving asks for a
         // new `.graph` name, the CSV itself is never overwritten.
@@ -678,8 +707,16 @@ impl Graph {
             text
         };
         let (d, t) = Doc::from_text(&text).map_err(|e| tr_s(&e))?;
+        Ok((d, t, (!is_csv).then(|| path.to_path_buf())))
+    }
+
+    /// Replace the graph with the file's (unsaved changes have been dealt with). On an error the
+    /// graph stays as it was.
+    fn load_file(&mut self, path: &Path) -> Result<(), String> {
+        let (d, t, file) = Self::read_file(path)?;
+        self.editor = None;
         self.replace(d, t);
-        self.path = if is_csv { None } else { Some(path.to_path_buf()) };
+        self.path = file;
         self.dirty = false;
         Ok(())
     }
@@ -729,19 +766,17 @@ impl Graph {
             (Ask::Preset, DialogOut::Pick(i)) => self.load_preset(i),
             (Ask::SaveAs, DialogOut::Path(p)) => return self.write(&p),
             (Ask::Open, DialogOut::Path(p)) => {
-                if let Err(e) = self.load_file(&p) {
+                if let Err(e) = self.open_path(&p) {
                     return AppAction::Toast(e);
                 }
             }
-            (Ask::Unsaved, DialogOut::Card(CardChoice::Save)) => {
-                self.quit_after_save = true;
-                return self.save();
+            (Ask::Unsaved, DialogOut::Card(CardChoice::Save)) => return self.save(),
+            (Ask::Unsaved, DialogOut::Card(CardChoice::DontSave)) => {
+                if let Some(next) = self.then.take() {
+                    return self.proceed(next);
+                }
             }
-            (Ask::Unsaved, DialogOut::Card(_)) => {
-                self.dirty = false;
-                return AppAction::Quit;
-            }
-            _ => self.quit_after_save = false,
+            _ => self.then = None,
         }
         AppAction::None
     }
@@ -1196,15 +1231,21 @@ impl LauncherApp for Graph {
     }
 
     fn open_path(&mut self, path: &Path) -> Result<(), String> {
-        self.load_file(path)
+        if self.dirty {
+            Self::read_file(path)?;
+            self.ask_unsaved(Next::File(path.to_path_buf()));
+        } else {
+            self.load_file(path)?;
+            self.modal = None;
+        }
+        Ok(())
     }
 
     fn request_close(&mut self) -> bool {
         if !self.dirty {
             return true;
         }
-        self.editor = None;
-        self.modal = Some(Dialog::new(DialogKind::Card(UnsavedCard::new(&self.doc.title)), Ask::Unsaved));
+        self.ask_unsaved(Next::Quit);
         false
     }
 
@@ -1708,6 +1749,49 @@ mod tests {
             assert_eq!(&png[1..4], b"PNG");
             let r = g.picture().unwrap();
             assert_eq!((r.w, r.h), (200, 140));
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn a_file_opened_from_outside_asks_before_replacing_unsaved_work() {
+        run(|g, ctx| {
+            let dir = std::env::temp_dir().join(format!("harbour-graph-outside-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let (mine, other) = (dir.join("mine.graph"), dir.join("other.graph"));
+            g.load_preset(4);
+            g.write(&other);
+            let theirs = g.doc.clone();
+            g.load_preset(0);
+            g.write(&mine);
+            let change = |g: &mut Graph| {
+                key(g, ctx, Keycode::Down);
+                key(g, ctx, Keycode::Right);
+                assert!(g.dirty);
+                g.doc.clone()
+            };
+            let edited = change(g);
+            // A file that does not parse is refused without a question.
+            std::fs::write(dir.join("bad.graph"), "hello").unwrap();
+            assert!(g.open_path(&dir.join("bad.graph")).is_err());
+            assert!(g.modal.is_none() && g.dirty && g.doc == edited);
+            // Cancel keeps the graph.
+            g.open_path(&other).unwrap();
+            assert!(g.modal.is_some() && g.doc == edited);
+            key(g, ctx, Keycode::Escape);
+            assert!(g.modal.is_none() && g.dirty && g.doc == edited && g.path.as_deref() == Some(mine.as_path()));
+            // Save writes the old graph, opens the new one, and does not leave the app.
+            g.open_path(&other).unwrap();
+            assert!(!matches!(key(g, ctx, Keycode::S), AppAction::Quit));
+            assert_eq!(Doc::from_text(&std::fs::read_to_string(&mine).unwrap()).unwrap().0, edited);
+            assert!(!g.dirty && g.doc == theirs && g.path.as_deref() == Some(other.as_path()));
+            // Don't Save opens it and leaves the old file alone.
+            let before = std::fs::read_to_string(&other).unwrap();
+            g.change(None, |d| d.grid = !d.grid);
+            g.open_path(&mine).unwrap();
+            assert!(!matches!(key(g, ctx, Keycode::D), AppAction::Quit));
+            assert_eq!(std::fs::read_to_string(&other).unwrap(), before);
+            assert!(!g.dirty && g.doc == edited);
             let _ = std::fs::remove_dir_all(&dir);
         });
     }

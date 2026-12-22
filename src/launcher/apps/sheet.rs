@@ -407,11 +407,13 @@ enum Ask {
     Unsaved,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Next {
     Quit,
     New,
     Open,
+    /// Open this file (Files or the desk asked for it).
+    File(PathBuf),
 }
 
 pub fn default_path() -> PathBuf {
@@ -548,7 +550,16 @@ impl SheetApp {
     /// Go on with New / Open / Quit once the changes are safe.
     fn proceed(&mut self, next: Next) -> AppAction {
         match next {
-            Next::Quit => return AppAction::Quit,
+            Next::Quit => {
+                self.dirty = false;
+                return AppAction::Quit;
+            }
+            Next::File(p) => {
+                return AppAction::Toast(match self.load(p) {
+                    Ok(()) => crate::launcher::i18n::tr_s(&format!("Opened {}", self.file_name())),
+                    Err(e) => e,
+                });
+            }
             Next::New => {
                 let p = SavePanel::new(&self.folder(), "untitled.csv", &Self::home()).titled("New sheet:", "Create");
                 self.modal = Some(Dialog::new(DialogKind::Panel(p), Ask::NewFile));
@@ -587,12 +598,11 @@ impl SheetApp {
                 if self.dirty {
                     return a; // the write failed: stay, with the reason in the toast
                 }
-                return self.proceed(self.then);
+                return self.proceed(self.then.clone());
             }
-            (Ask::Unsaved, DialogOut::Card(_)) => {
-                self.dirty = false;
-                return self.proceed(self.then);
-            }
+            // Don't Save: the changes stay marked unsaved until something really replaces them (the
+            // New and Open panels can still be cancelled, and the file can be unreadable).
+            (Ask::Unsaved, DialogOut::Card(_)) => return self.proceed(self.then.clone()),
             (Ask::SaveAs, DialogOut::Path(p)) => {
                 let old = std::mem::replace(&mut self.path, p);
                 let a = self.save();
@@ -698,7 +708,15 @@ impl LauncherApp for SheetApp {
     }
 
     fn open_path(&mut self, path: &Path) -> Result<(), String> {
-        self.load(path.to_path_buf())
+        self.commit();
+        if self.dirty {
+            std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            self.guarded(Next::File(path.to_path_buf()));
+        } else {
+            self.load(path.to_path_buf())?;
+            self.modal = None;
+        }
+        Ok(())
     }
 
     fn request_close(&mut self) -> bool {
@@ -1208,6 +1226,47 @@ mod tests {
         assert!(matches!(r, AppAction::Toast(t) if t.contains("fresh.csv")));
         assert!(d.join("fresh.csv").exists() && a.sheet.cells.iter().all(|c| c.is_empty()));
         assert_eq!(a.title(), "fresh.csv");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_file_opened_from_outside_asks_before_replacing_unsaved_work() {
+        let d = tmpdir("outside");
+        let (mine, other) = (d.join("mine.csv"), d.join("other.csv"));
+        std::fs::write(&mine, "1\n").unwrap();
+        std::fs::write(&other, "2\n").unwrap();
+        let mut a = SheetApp::open(mine.clone());
+        // Even a cell still being typed counts as unsaved. Cancel keeps it.
+        a.begin_edit(Some("9"));
+        a.open_path(&other).unwrap();
+        assert!(matches!(a.modal.as_ref().unwrap().kind, DialogKind::Card(_)));
+        press(&mut a, Keycode::Escape);
+        assert!(a.dirty && a.modal.is_none() && a.path == mine && a.sheet.cells[0] == "9");
+        // A file that cannot be read is refused without a question.
+        assert!(a.open_path(&d.join("none.csv")).is_err());
+        assert!(a.dirty && a.modal.is_none() && a.sheet.cells[0] == "9");
+        // Save writes the old sheet, then opens the new one.
+        a.open_path(&other).unwrap();
+        press(&mut a, Keycode::S);
+        assert!(std::fs::read_to_string(&mine).unwrap().starts_with("9"));
+        assert!(!a.dirty && a.path == other && a.sheet.cells[0] == "2");
+        // Don't Save opens it and leaves the old file alone.
+        a.begin_edit(Some("5"));
+        a.open_path(&mine).unwrap();
+        press(&mut a, Keycode::D);
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "2\n");
+        assert!(!a.dirty && a.path == mine);
+        // The file went away while the question was up: the sheet stays, still unsaved.
+        a.begin_edit(Some("7"));
+        a.open_path(&other).unwrap();
+        std::fs::remove_file(&other).unwrap();
+        assert!(matches!(press(&mut a, Keycode::D), AppAction::Toast(_)));
+        assert!(a.dirty && a.path == mine && a.sheet.cells[0] == "7");
+        // Don't Save, then leaving the Open panel: still there, so still asked about.
+        a.guarded(Next::Open);
+        press(&mut a, Keycode::D);
+        press(&mut a, Keycode::Escape);
+        assert!(a.modal.is_none() && !a.request_close());
         let _ = std::fs::remove_dir_all(&d);
     }
 

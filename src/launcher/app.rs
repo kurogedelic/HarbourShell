@@ -80,7 +80,10 @@ pub trait LauncherApp {
         false
     }
 
-    /// Open this file (another app asked via [`AppAction::Open`]). Called right after `make`.
+    /// Open this file (another app or the desk asked, see [`AppAction::Open`]). Called right after
+    /// `make`, and also on an app that is already open: it must then never drop unsaved work. Such an
+    /// app checks the file, asks "Save changes?" and returns `Ok`; the file opens after Save or
+    /// Don't Save, and Cancel keeps everything. `Err` = the file cannot be opened, nothing changed.
     fn open_path(&mut self, _path: &Path) -> Result<(), String> {
         Err("This app cannot open files".into())
     }

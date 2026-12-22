@@ -140,11 +140,13 @@ fn popup_cell(i: usize) -> Rect {
 
 // ------------------------------------------------------------------------------ state
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Pending {
     None,
     New,
     Open,
+    /// Open this file (Files, the desk or Images asked for it).
+    File(PathBuf),
     /// Leave the app (hold Esc / menu Quit with unsaved changes).
     Quit,
 }
@@ -656,6 +658,7 @@ impl Paint {
             Pending::None => {}
             Pending::New => self.do_new(),
             Pending::Open => self.do_open(),
+            Pending::File(p) => self.load_or_say(&p),
             Pending::Quit => return true,
         }
         false
@@ -691,13 +694,20 @@ impl Paint {
         self.modal = Some(Modal::Pick { p: ListPicker::new("Open picture:", rows), files });
     }
 
-    pub fn open_path(&mut self, path: &Path) -> Result<(), String> {
+    fn read_picture(path: &Path) -> Result<Bitmap, String> {
         let (rgb, w, h) = crate::imgload::load_rgb24(path)?;
         if w > 1024 || h > 1024 {
             return Err(format!("{w} x {h} is larger than the 1024 x 1024 limit"));
         }
+        Ok(Bitmap::from_rgb_luma(&rgb, w, h))
+    }
+
+    /// Replace the picture with the file's (unsaved changes have been dealt with). On an error the
+    /// picture stays as it was.
+    fn load_picture(&mut self, path: &Path) -> Result<(), String> {
+        let bm = Self::read_picture(path)?;
         self.settle();
-        self.bm = Bitmap::from_rgb_luma(&rgb, w, h);
+        self.bm = bm;
         self.hist = History::new(20);
         self.sel = None;
         self.path = Some(path.to_path_buf());
@@ -706,6 +716,12 @@ impl Paint {
         self.sy = 0;
         self.clamp_scroll();
         Ok(())
+    }
+
+    fn load_or_say(&mut self, path: &Path) {
+        if let Err(e) = self.load_picture(path) {
+            self.modal = Some(Modal::Error(Alert::new(AlertIcon::Stop, "Cannot open", &e, &["OK"])));
+        }
     }
 
     // ------------------------------------------------------------------ modals
@@ -792,9 +808,11 @@ impl Paint {
 
     fn unsaved_result(&mut self, r: CardChoice, then: Pending) -> AppAction {
         match r {
+            // The changes stay marked unsaved until something really replaces them: the Open list
+            // can still be cancelled, and the file can turn out to be unreadable.
             CardChoice::DontSave => {
-                self.dirty = false;
                 if self.run_pending(then) {
+                    self.dirty = false;
                     return AppAction::Quit;
                 }
             }
@@ -806,9 +824,7 @@ impl Paint {
 
     fn pick_result(&mut self, r: PickResult, files: &[PathBuf]) {
         if let PickResult::Choose(i) = r {
-            if let Err(e) = self.open_path(&files[i]) {
-                self.modal = Some(Modal::Error(Alert::new(AlertIcon::Stop, "Cannot open", &e, &["OK"])));
-            }
+            self.load_or_say(&files[i]);
         }
     }
 
@@ -1024,9 +1040,18 @@ impl LauncherApp for Paint {
         false
     }
 
-    /// "Edit in Paint" / Files > Open With: load the picture into the canvas.
-    fn open_path(&mut self, path: &std::path::Path) -> Result<(), String> {
-        Paint::open_path(self, path)
+    /// "Edit in Paint" / Files > Open With: load the picture into the canvas, after "Save changes?"
+    /// when there is something to lose.
+    fn open_path(&mut self, path: &Path) -> Result<(), String> {
+        self.settle();
+        if self.dirty {
+            Self::read_picture(path)?;
+            self.guard(Pending::File(path.to_path_buf()));
+        } else {
+            self.load_picture(path)?;
+            self.modal = None;
+        }
+        Ok(())
     }
 
     fn menu(&self) -> Vec<MenuItem> {
@@ -1916,6 +1941,70 @@ mod tests {
             assert!(p.modal.is_none() && p.bm.ink_count() == 1);
             assert!(!p.request_close());
             assert_eq!(key(p, ctx, Keycode::D), AppAction::Quit, "Don't Save leaves");
+        });
+    }
+
+    #[test]
+    fn a_file_opened_from_outside_asks_before_replacing_unsaved_work() {
+        run(|p, ctx| {
+            let dot = |p: &mut Paint| {
+                p.pointer(down(VX + 3, VY + 3), ctx);
+                p.pointer(up(VX + 3, VY + 3), ctx);
+            };
+            std::fs::create_dir_all(&p.dir).unwrap();
+            let (mine, other) = (p.dir.join("mine.png"), p.dir.join("other.png"));
+            std::fs::write(&mine, Bitmap::new(40, 30).to_png()).unwrap();
+            std::fs::write(&other, Bitmap::new(50, 20).to_png()).unwrap();
+            if crate::imgload::load_rgb24(&other).is_err() {
+                eprintln!("skipped: no PNG support here");
+                return;
+            }
+            // Nothing to lose: it opens at once.
+            LauncherApp::open_path(p, &mine).unwrap();
+            assert!(p.modal.is_none() && p.file_name() == "mine");
+            dot(p);
+            // A file that cannot be opened is refused without a question and changes nothing.
+            assert!(LauncherApp::open_path(p, &p.dir.join("none.png")).is_err());
+            assert!(p.dirty && p.modal.is_none() && p.bm.ink_count() == 1);
+            // Cancel keeps the picture, its name and Undo.
+            LauncherApp::open_path(p, &other).unwrap();
+            assert!(matches!(p.modal, Some(Modal::Unsaved { .. })));
+            key(p, ctx, Keycode::Escape);
+            assert!(p.dirty && p.modal.is_none() && p.bm.ink_count() == 1 && p.file_name() == "mine");
+            assert!(p.undo() && p.redo());
+            // Save writes the old picture, then opens the new one.
+            LauncherApp::open_path(p, &other).unwrap();
+            key(p, ctx, Keycode::S);
+            assert_eq!(Bitmap::from_png(&std::fs::read(&mine).unwrap()).unwrap().ink_count(), 1);
+            assert!(!p.dirty && p.file_name() == "other");
+            // Don't Save opens it and leaves the old file alone.
+            dot(p);
+            LauncherApp::open_path(p, &mine).unwrap();
+            key(p, ctx, Keycode::D);
+            assert_eq!(Bitmap::from_png(&std::fs::read(&other).unwrap()).unwrap().ink_count(), 0);
+            assert!(!p.dirty && p.file_name() == "mine");
+            // The file went away while the question was up: the picture stays, still unsaved.
+            dot(p);
+            LauncherApp::open_path(p, &other).unwrap();
+            std::fs::remove_file(&other).unwrap();
+            key(p, ctx, Keycode::D);
+            assert!(matches!(p.modal, Some(Modal::Error(_))));
+            assert!(p.dirty && p.file_name() == "mine");
+        });
+    }
+
+    #[test]
+    fn dont_save_then_leaving_the_open_list_keeps_the_picture_unsaved() {
+        run(|p, ctx| {
+            std::fs::create_dir_all(&p.dir).unwrap();
+            std::fs::write(p.dir.join("a.png"), Bitmap::new(8, 8).to_png()).unwrap();
+            p.pointer(down(VX + 3, VY + 3), ctx);
+            p.pointer(up(VX + 3, VY + 3), ctx);
+            ctrl(p, ctx, Keycode::O);
+            key(p, ctx, Keycode::D);
+            assert!(matches!(p.modal, Some(Modal::Pick { .. })));
+            key(p, ctx, Keycode::Escape);
+            assert!(p.bm.ink_count() == 1 && !p.request_close(), "still there, so still asked about");
         });
     }
 
