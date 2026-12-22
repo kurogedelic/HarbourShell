@@ -50,7 +50,7 @@ Home 画面のアプリアイコンを描くときの決まり。形式の細か
 | `Link` | リンクの印。左下 12 x 12 に描き、ほかの絵に重ねる | なし |
 | `TrashFull` | 中身のあるゴミ箱 | `Trash` |
 | `Desktop` `Documents` `Pictures` `MusicFolder` `Downloads` | 決まったフォルダ | `Folder` |
-| `SDCard` `USBDrive` | 外付けの記憶装置 | なし |
+| `SDCard` `USBDrive` `Floppy` | 外付けの記憶装置 | なし |
 
 ## 1. キャンバスと余白
 
