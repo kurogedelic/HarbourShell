@@ -723,6 +723,31 @@ impl Home {
         d.active
     }
 
+    /// The files and folders (not apps) of the drag in progress.
+    pub fn dragged_files(&self) -> Vec<PathBuf> {
+        let Some(d) = self.drag.filter(|d| d.active) else { return Vec::new() };
+        self.group_of(d.idx)
+            .into_iter()
+            .filter_map(|i| match (&self.items[i].kind, &self.items[i].target) {
+                (Kind::File | Kind::Dir, Target::Path(p)) => Some(p.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The drag was dropped somewhere else: the tiles stay where they are.
+    pub fn cancel_drag(&mut self) {
+        self.drag = None;
+    }
+
+    /// The folder on the desk under the pointer.
+    pub fn folder_at(&self, x: i32, y: i32) -> Option<PathBuf> {
+        match self.hit(x, y).map(|i| (&self.items[i].kind, &self.items[i].target)) {
+            Some((Kind::Dir, Target::Path(p))) => Some(p.clone()),
+            _ => None,
+        }
+    }
+
     pub fn is_dragging(&self) -> bool {
         self.drag.map_or(false, |d| d.active)
     }

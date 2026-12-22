@@ -88,6 +88,8 @@ pub const JA: &[(&str, &str)] = &[
     ("Multicolor", "マルチカラー"),
     ("Classic", "クラシック"),
     ("Desktop color", "デスクトップ"),
+    ("Select All", "すべて選択"),
+    ("Select more", "選択を広げる"),
     ("Lavender", "ラベンダー"),
     ("Sky blue", "空色"),
     ("Teal", "青緑"),

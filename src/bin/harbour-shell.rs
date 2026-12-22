@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sdl2::event::Event;
+use harbour_shell::launcher::apps::files::{draw_drag_tag, move_items};
 use harbour_shell::keys::{Keycode, Mod};
 use harbour_shell::gfx::Color;
 use sdl2::pixels::PixelFormatEnum;
@@ -1269,7 +1270,27 @@ fn main() -> Result<(), String> {
                                 let ev = if left_held { PointerEvent::Drag { x: cursor.0, y: cursor.1, dx, dy } }
                                     else { PointerEvent::Move { x: cursor.0, y: cursor.1 } };
                                 let action = a.pointer(ev, &ctx);
+                                // Files dragged out of their window: the desk takes the drop.
+                                let out = !a.dragged().is_empty() && desk.as_ref().is_some_and(|d| d.focused().is_some() && d.hit(dcur.0, dcur.1) != d.focused());
+                                if out {
+                                    a.drag_outside();
+                                }
                                 apply_app_action(action, &mut screen, &workdir, &shared, &mut toast);
+                            }
+                        }
+                        if let Some(d) = desk.as_mut() {
+                            // The window files are held over lights the folder they would go into.
+                            let carried = match &screen {
+                                Screen::App(a) => !a.dragged().is_empty(),
+                                Screen::Home => !home.dragged_files().is_empty(),
+                                _ => false,
+                            };
+                            let over = d.hit(dcur.0, dcur.1).filter(|_| carried);
+                            for w in d.windows_mut() {
+                                if let Some(Screen::App(a)) = w.slot.as_mut() {
+                                    let at = (over == Some(w.id)).then(|| (dcur.0 - w.rect.x(), dcur.1 - w.rect.y()));
+                                    harbour_shell::grid::with_surface((w.rect.width() as i32, w.rect.height() as i32), || a.drag_over(at));
+                                }
                             }
                         }
                         if let Some(m) = &mut app_menu {
@@ -1357,6 +1378,9 @@ fn main() -> Result<(), String> {
                                 ag.pointer(PointerEvent::Down { x: cursor.0, y: cursor.1, button: 0, clicks: 1 }, &ctx);
                             }
                             continue;
+                        }
+                        if let Screen::App(a) = &mut screen {
+                            a.click_mods(mod_toggle, mod_shift);
                         }
                         match button {
                             0 => match &mut screen {
@@ -1476,24 +1500,45 @@ fn main() -> Result<(), String> {
                         }
                         if button == 0 {
                             left_held = false;
+                            // Files let go over another window, or the desk.
+                            if let Some(d) = desk.as_mut() {
+                                let files = match &screen {
+                                    Screen::App(a) if d.hit(dcur.0, dcur.1) != d.focused() => a.dragged(),
+                                    Screen::Home if d.hit(dcur.0, dcur.1).is_some() => home.dragged_files(),
+                                    _ => Vec::new(),
+                                };
+                                if !files.is_empty() {
+                                    let dir = match d.hit(dcur.0, dcur.1) {
+                                        Some(id) => d.get_mut(id).and_then(|w| {
+                                            let (at, size) = ((dcur.0 - w.rect.x(), dcur.1 - w.rect.y()), (w.rect.width() as i32, w.rect.height() as i32));
+                                            match w.slot.as_mut() {
+                                                Some(Screen::App(a)) => harbour_shell::grid::with_surface(size, || {
+                                                    a.drag_over(None);
+                                                    a.drop_dir(at.0, at.1)
+                                                }),
+                                                _ => None,
+                                            }
+                                        }),
+                                        None => Some(harbour_shell::grid::with_surface(d.size, || home.folder_at(dcur.0, dcur.1)).unwrap_or_else(|| desk_dir.clone())),
+                                    };
+                                    match &mut screen {
+                                        Screen::App(a) => a.drag_end(),
+                                        _ => home.cancel_drag(),
+                                    }
+                                    if let Some(dir) = dir {
+                                        toast = Some(Toast { text: move_items(&files, &dir), fraction: None, until: Instant::now() + Duration::from_secs(3) });
+                                        desk_force_scan = true;
+                                    }
+                                    dirty = true;
+                                    continue;
+                                }
+                            }
                             if matches!(screen, Screen::Home) && zoom.is_none() {
                                 match home.release(cursor.0, cursor.1) {
                                     DragEnd::Moved => dirty = true,
                                     // Files dropped on a folder of the desk folder.
                                     DragEnd::FilesInto { dir, files } => {
-                                        let (mut done, mut failed) = (0, None);
-                                        for f in &files {
-                                            match fileops::move_to(f, &dir) {
-                                                Ok(_) => done += 1,
-                                                Err(e) => failed = Some(e),
-                                            }
-                                        }
-                                        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                                        let text = match (failed, files.as_slice()) {
-                                            (Some(e), _) => e,
-                                            (None, [one]) => format!("Moved \"{}\" into \"{}\"", name(one), name(&dir)),
-                                            (None, _) => format!("Moved {done} items into \"{}\"", name(&dir)),
-                                        };
+                                        let text = move_items(&files, &dir);
                                         toast = Some(Toast { text, fraction: None, until: Instant::now() + Duration::from_secs(3) });
                                         desk_force_scan = true;
                                         dirty = true;
@@ -3261,6 +3306,11 @@ fn main() -> Result<(), String> {
                     }
                     if let Some(m) = &app_menu {
                         m.draw(&mut canvas, &fs, &tm);
+                    }
+                    if let Screen::App(a) = &screen {
+                        if d.focused().is_some() && d.hit(dcur.0, dcur.1) != d.focused() {
+                            draw_drag_tag(&mut canvas, &fs, &tm, dcur, &a.dragged());
+                        }
                     }
                     if let Some((t, from, to, _)) = desk_zoom {
                         chrome::draw_zoom(&mut canvas, &tm, from, to, t.min(1.0));

@@ -17,6 +17,7 @@
 //! Hidden files are off by default (menu). Mouse: click selects, double click opens, wheel
 //! scrolls, the scroll bar works.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -87,7 +88,7 @@ enum Ask {
     NewFolder,
     Rename(PathBuf),
     /// Move to the Trash (`false`) or delete for good (`true`, for things already in the Trash).
-    Delete(PathBuf, bool),
+    Delete(Vec<PathBuf>, bool),
     OpenWith(PathBuf),
     EmptyTrash,
 }
@@ -117,10 +118,42 @@ fn info_rows(info: &fileops::ItemInfo) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// Items held with the mouse.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    idx: usize,
+    start: (i32, i32),
+    pos: (i32, i32),
+    /// Moved far enough to be a drag.
+    active: bool,
+    /// The pointer is outside the window.
+    outside: bool,
+}
+
+/// A rectangle being pulled over the files. y is counted from the top of the whole list, so it
+/// stays put when the list scrolls.
+#[derive(Clone, Debug)]
+struct Band {
+    start: (i32, i32),
+    pos: (i32, i32),
+    /// What was selected before, kept when Ctrl or Shift was held.
+    base: BTreeSet<String>,
+    moved: bool,
+}
+
 pub struct Files {
+    /// The names selected. None: just the cursor's row.
+    marked: Option<BTreeSet<String>>,
+    /// Where a Shift selection started.
+    anchor: usize,
+    held: Option<Held>,
+    band: Option<Band>,
+    /// Files from another window are over this point.
+    over: Option<(i32, i32)>,
+    mods: (bool, bool),
     modal: Option<Dialog<Ask>>,
-    /// Copy (`false`) or cut (`true`) of this path, waiting for Paste.
-    clip: Option<(PathBuf, bool)>,
+    /// Copy (`false`) or cut (`true`) of these paths, waiting for Paste.
+    clip: Option<(Vec<PathBuf>, bool)>,
     trash: Option<PathBuf>,
     dir: PathBuf,
     entries: Vec<Entry>,
@@ -237,7 +270,7 @@ fn list_bottom() -> i32 {
 }
 impl Files {
     pub fn new(dir: PathBuf) -> Self {
-        let mut f = Files { view: View::List, view_file: None, stamp: None, looked: Instant::now(), modal: None, clip: None, trash: fileops::trash_dir(), dir, entries: vec![], cursor: 0, scroll: 0, hidden: false, error: None, hover: None, sb_drag: false, info: None };
+        let mut f = Files { marked: None, anchor: 0, held: None, band: None, over: None, mods: (false, false), view: View::List, view_file: None, stamp: None, looked: Instant::now(), modal: None, clip: None, trash: fileops::trash_dir(), dir, entries: vec![], cursor: 0, scroll: 0, hidden: false, error: None, hover: None, sb_drag: false, info: None };
         f.reload(None);
         f
     }
@@ -323,6 +356,10 @@ impl Files {
             }
         }
         self.cursor = select.and_then(|n| self.entries.iter().position(|e| e.name == n)).unwrap_or(0);
+        self.marked = None;
+        self.held = None;
+        self.band = None;
+        self.anchor = self.cursor;
         self.scroll = 0;
         self.follow();
     }
@@ -356,10 +393,91 @@ impl Files {
         AppAction::None
     }
 
-    /// The selected entry and its path (not the ".." row).
+    fn is_selected(&self, i: usize) -> bool {
+        match &self.marked {
+            None => i == self.cursor,
+            Some(m) => self.entries.get(i).is_some_and(|e| !e.parent && m.contains(&e.name)),
+        }
+    }
+
+    /// The selected entries and their paths, in the order shown (never the ".." row).
+    fn selection(&self) -> Vec<(Entry, PathBuf)> {
+        self.entries.iter().enumerate().filter(|(i, e)| !e.parent && self.is_selected(*i)).map(|(_, e)| (e.clone(), self.dir.join(&e.name))).collect()
+    }
+
+    /// The selection when it is exactly one item.
     fn selected(&self) -> Option<(Entry, PathBuf)> {
-        let e = self.entries.get(self.cursor)?;
-        (!e.parent).then(|| (e.clone(), self.dir.join(&e.name)))
+        let mut v = self.selection();
+        if v.len() == 1 { v.pop() } else { None }
+    }
+
+    /// What is selected, as names to change one by one.
+    fn names(&self) -> BTreeSet<String> {
+        self.selection().into_iter().map(|(e, _)| e.name).collect()
+    }
+
+    /// "x", or "3 items".
+    fn called(items: &[(Entry, PathBuf)]) -> String {
+        match items {
+            [(e, _)] => e.name.clone(),
+            _ => crate::launcher::i18n::tr_s(&format!("{} items", items.len())),
+        }
+    }
+
+    /// Select everything from the anchor to the cursor.
+    fn select_range(&mut self) {
+        let (a, b) = (self.anchor.min(self.cursor), self.anchor.max(self.cursor));
+        self.marked = Some(self.entries.iter().skip(a).take(b - a + 1).filter(|e| !e.parent).map(|e| e.name.clone()).collect());
+    }
+
+    fn select_all(&mut self) {
+        self.marked = Some(self.entries.iter().filter(|e| !e.parent).map(|e| e.name.clone()).collect());
+    }
+
+    /// The area the files are listed in.
+    fn area(&self) -> Rect {
+        Rect::new(list_x(), list_y(), list_w() as u32, (path_y() - list_y()) as u32)
+    }
+
+    /// The folder a drop at (x, y) goes into: the folder or ".." under the pointer, the button for
+    /// the folder above, else the folder shown.
+    fn folder_at(&self, x: i32, y: i32) -> Option<PathBuf> {
+        let above = || self.dir.parent().map(Path::to_path_buf);
+        if self.up_button().is_some_and(|b| contains(b, x, y)) {
+            return above();
+        }
+        if !contains(self.area(), x, y) {
+            return None;
+        }
+        match self.row_at(x, y).map(|i| (i, &self.entries[i])) {
+            Some((_, e)) if e.parent => above(),
+            // Not into one of the items being dragged.
+            Some((i, e)) if e.is_dir && !(self.held.is_some() && self.is_selected(i)) => Some(self.dir.join(&e.name)),
+            _ => Some(self.dir.clone()),
+        }
+    }
+
+    /// Pull the band to (x, y) and select what it touches.
+    fn pull_band(&mut self, x: i32, y: i32) {
+        let dy = self.scroll as i32 * self.row_h();
+        let Some(b) = &mut self.band else { return };
+        b.pos = (x, y + dy);
+        b.moved |= (b.pos.0 - b.start.0).abs() > home::DRAG_SLOP || (b.pos.1 - b.start.1).abs() > home::DRAG_SLOP;
+        if !b.moved {
+            return;
+        }
+        let (x0, x1, y0, y1) = (b.start.0.min(b.pos.0), b.start.0.max(b.pos.0), b.start.1.min(b.pos.1), b.start.1.max(b.pos.1));
+        let mut m = b.base.clone();
+        for (i, e) in self.entries.iter().enumerate() {
+            let r = self.cell(i);
+            // Icons are smaller than their cells: the band has to reach the middle part.
+            let inset = if self.view == View::Icons { 12 } else { 0 };
+            if !e.parent && r.x() + inset <= x1 && r.right() - inset > x0 && r.y() + dy <= y1 && r.bottom() + dy > y0 {
+                m.insert(e.name.clone());
+                self.cursor = i;
+            }
+        }
+        self.marked = Some(m);
     }
 
     fn say(msg: impl Into<String>) -> AppAction {
@@ -379,6 +497,7 @@ impl Files {
     fn refresh(&mut self, name: Option<&str>) {
         let old = self.cursor;
         self.reload(name);
+        self.over = None;
         if name.is_none() || !self.entries.get(self.cursor).map_or(false, |e| Some(e.name.as_str()) == name) {
             self.cursor = old.min(self.entries.len().saturating_sub(1));
             self.follow();
@@ -395,23 +514,37 @@ impl Files {
     }
 
     /// The selection, when it sits directly in the Trash and so can be put back.
-    fn restorable(&self) -> Option<PathBuf> {
-        let (_, p) = self.selected()?;
-        (p.parent().map(Path::to_path_buf) == self.trash_files()).then_some(p)
+    fn restorable(&self) -> Vec<PathBuf> {
+        let files = self.trash_files();
+        self.selection().into_iter().map(|(_, p)| p).filter(|p| p.parent().map(Path::to_path_buf) == files).collect()
+    }
+
+    /// Drop these from what waits for Paste (they are gone, or somewhere else now).
+    fn forget(&mut self, gone: &dyn Fn(&Path) -> bool) {
+        if let Some((c, _)) = &mut self.clip {
+            c.retain(|p| !gone(p));
+            if c.is_empty() {
+                self.clip = None;
+            }
+        }
     }
 
     fn restore(&mut self) -> AppAction {
-        let (Some(p), Some(t)) = (self.restorable(), self.trash.clone()) else { return AppAction::None };
-        match fileops::restore(&p, &t) {
-            Ok(to) => {
-                if self.clip.as_ref().map_or(false, |(c, _)| *c == p) {
-                    self.clip = None;
-                }
-                self.refresh(None);
-                let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                Self::say(Self::note("Restored", &name))
+        let (items, Some(t)) = (self.restorable(), self.trash.clone()) else { return AppAction::None };
+        let (mut done, mut failed) = (Vec::new(), None);
+        for p in &items {
+            match fileops::restore(p, &t) {
+                Ok(to) => done.push(to),
+                Err(e) => failed = Some(e),
             }
-            Err(e) => Self::say(e),
+        }
+        self.forget(&|c| items.iter().any(|p| p == c));
+        self.refresh(None);
+        match (failed, done.as_slice()) {
+            (Some(e), _) => Self::say(e),
+            (None, [one]) => Self::say(Self::note("Restored", &file_name(one))),
+            (None, []) => AppAction::None,
+            (None, _) => Self::say(Self::note("Restored", &crate::launcher::i18n::tr_s(&format!("{} items", done.len())))),
         }
     }
 
@@ -447,13 +580,18 @@ impl Files {
     }
 
     fn ask_delete(&mut self) {
-        let Some((e, p)) = self.selected() else { return };
-        let (lines, label, forever) = if self.in_trash(&p) {
-            (vec![format!("Delete \"{}\"?", e.name), "It is removed for good.".to_string()], "Delete", true)
-        } else {
-            (vec![format!("Move \"{}\" to the Trash?", e.name), "Get it back from Go to Trash.".to_string()], "Trash", false)
+        let items = self.selection();
+        let Some((_, first)) = items.first() else { return };
+        let what = match items.as_slice() {
+            [(e, _)] => format!("\"{}\"", e.name),
+            _ => format!("{} items", items.len()),
         };
-        self.modal = Some(Dialog::confirm(lines, label, Ask::Delete(p, forever)));
+        let (lines, label, forever) = if self.in_trash(first) {
+            (vec![format!("Delete {what}?"), "It is removed for good.".to_string()], "Delete", true)
+        } else {
+            (vec![format!("Move {what} to the Trash?"), "Get it back from Go to Trash.".to_string()], "Trash", false)
+        };
+        self.modal = Some(Dialog::confirm(lines, label, Ask::Delete(items.into_iter().map(|i| i.1).collect(), forever)));
     }
 
     fn ask_open_with(&mut self) {
@@ -467,35 +605,44 @@ impl Files {
     }
 
     fn copy_or_cut(&mut self, cut: bool) -> AppAction {
-        match self.selected() {
-            Some((e, p)) => {
-                self.clip = Some((p, cut));
-                Self::say(Self::note(if cut { "Cut" } else { "Copied" }, &e.name))
-            }
-            None => AppAction::None,
+        let items = self.selection();
+        if items.is_empty() {
+            return AppAction::None;
         }
+        let what = Self::called(&items);
+        self.clip = Some((items.into_iter().map(|i| i.1).collect(), cut));
+        Self::say(Self::note(if cut { "Cut" } else { "Copied" }, &what))
     }
 
     fn paste(&mut self) -> AppAction {
-        let Some((src, cut)) = self.clip.clone() else { return Self::say("Nothing to paste") };
-        if std::fs::symlink_metadata(&src).is_err() {
+        let Some((srcs, cut)) = self.clip.clone() else { return Self::say("Nothing to paste") };
+        let there: Vec<&PathBuf> = srcs.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()).collect();
+        if there.is_empty() {
             self.clip = None;
             return Self::say("The copied item is gone");
         }
-        if cut && src.parent() == Some(self.dir.as_path()) {
+        if cut && there.iter().all(|p| p.parent() == Some(self.dir.as_path())) {
             return Self::say("It is already here");
         }
-        let r = if cut { fileops::move_to(&src, &self.dir) } else { fileops::copy_to(&src, &self.dir) };
-        match r {
-            Ok(p) => {
-                if cut {
-                    self.clip = None;
-                }
-                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                self.refresh(Some(&name));
-                Self::say(Self::note(if cut { "Moved" } else { "Pasted" }, &name))
+        let (mut done, mut failed) = (Vec::new(), None);
+        for src in there {
+            match if cut { fileops::move_to(src, &self.dir) } else { fileops::copy_to(src, &self.dir) } {
+                Ok(p) => done.push(file_name(&p)),
+                Err(e) => failed = Some(e),
             }
-            Err(e) => Self::say(e),
+        }
+        if cut && failed.is_none() {
+            self.clip = None;
+        }
+        self.refresh(done.first().map(String::as_str));
+        if done.len() > 1 {
+            self.marked = Some(done.iter().cloned().collect());
+        }
+        let verb = if cut { "Moved" } else { "Pasted" };
+        match (failed, done.as_slice()) {
+            (Some(e), _) => Self::say(e),
+            (None, [one]) => Self::say(Self::note(verb, one)),
+            (None, _) => Self::say(Self::note(verb, &crate::launcher::i18n::tr_s(&format!("{} items", done.len())))),
         }
     }
 
@@ -518,8 +665,8 @@ impl Files {
             (Ask::Rename(path), DialogOut::Name(n)) => match fileops::rename(&path, &n) {
                 Ok(p) => {
                     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    if self.clip.as_ref().map_or(false, |(c, _)| *c == path) {
-                        self.clip = Some((p, self.clip.as_ref().map_or(false, |c| c.1)));
+                    if let Some((c, _)) = &mut self.clip {
+                        c.iter_mut().filter(|c| **c == path).for_each(|c| *c = p.clone());
                     }
                     self.refresh(Some(&name));
                     return Self::say(self.hidden_note("Renamed to", &name));
@@ -529,30 +676,31 @@ impl Files {
                     return Self::say(e);
                 }
             },
-            (Ask::Delete(path, forever), DialogOut::Ok) => {
-                let r = match (&self.trash, forever) {
-                    (Some(t), true) => fileops::delete_from_trash(&path, t),
-                    (None, true) => fileops::remove_any(&path).map_err(|e| e.to_string()),
-                    (Some(t), false) => fileops::trash(&path, t).map(|_| ()),
-                    (None, false) => Err("No Trash folder (HOME is not set)".to_string()),
-                };
-                return match r {
-                    Ok(()) => {
-                        if self.clip.as_ref().map_or(false, |(c, _)| *c == path) {
-                            self.clip = None;
-                        }
-                        self.refresh(None);
-                        Self::say(if forever { "Deleted" } else { "Moved to the Trash" })
+            (Ask::Delete(paths, forever), DialogOut::Ok) => {
+                let (mut gone, mut failed) = (Vec::new(), None);
+                for path in &paths {
+                    let r = match (&self.trash, forever) {
+                        (Some(t), true) => fileops::delete_from_trash(path, t),
+                        (None, true) => fileops::remove_any(path).map_err(|e| e.to_string()),
+                        (Some(t), false) => fileops::trash(path, t).map(|_| ()),
+                        (None, false) => Err("No Trash folder (HOME is not set)".to_string()),
+                    };
+                    match r {
+                        Ok(()) => gone.push(path),
+                        Err(e) => failed = Some(e),
                     }
-                    Err(e) => Self::say(e),
+                }
+                self.forget(&|c| gone.iter().any(|p| *p == c));
+                self.refresh(None);
+                return match failed {
+                    Some(e) => Self::say(e),
+                    None => Self::say(if forever { "Deleted" } else { "Moved to the Trash" }),
                 };
             }
             (Ask::EmptyTrash, DialogOut::Ok) => {
                 let Some(t) = self.trash.clone() else { return AppAction::None };
                 let r = fileops::empty_trash(&t);
-                if self.clip.as_ref().map_or(false, |(c, _)| fileops::in_trash(c, &t)) {
-                    self.clip = None;
-                }
+                self.forget(&|c| fileops::in_trash(c, &t));
                 // Inside a trashed folder that is now gone: back to the Trash itself.
                 if self.in_trash(&self.dir) && !self.dir.is_dir() {
                     self.dir = t.join("files");
@@ -609,6 +757,7 @@ impl Files {
     }
 
     fn move_cursor(&mut self, delta: isize) {
+        self.marked = None;
         let max = self.entries.len().saturating_sub(1) as isize;
         self.cursor = (self.cursor as isize + delta).clamp(0, max) as usize;
         self.follow();
@@ -629,6 +778,8 @@ impl LauncherApp for Files {
         vec![
             k("Up / Down", "Move the selection"),
             k("Return", "Open"),
+            k("Shift+Up / Down", "Select more"),
+            k("Ctrl+A", "Select All"),
             k("Backspace", "Go up"),
             k("Ctrl+1 / 2", "Icons / list"),
             k("F2", "Rename"),
@@ -659,8 +810,12 @@ impl LauncherApp for Files {
         if self.folder_time() == self.stamp {
             return false;
         }
-        let (name, scroll) = (self.selected().map(|(e, _)| e.name), self.scroll);
+        if self.held.is_some() || self.band.is_some() {
+            return false;
+        }
+        let (name, scroll, marked) = (self.entries.get(self.cursor).map(|e| e.name.clone()), self.scroll, self.marked.take());
         self.refresh(name.as_deref());
+        self.marked = marked.map(|m| m.into_iter().filter(|n| self.entries.iter().any(|e| e.name == *n)).collect());
         self.scroll = scroll.min(self.rows().saturating_sub(self.shown_rows()));
         true
     }
@@ -672,12 +827,12 @@ impl LauncherApp for Files {
         let mut out = format!("Files: {}\n", self.dir.display());
         for (i, e) in self.entries.iter().take(30).enumerate() {
             let name = if e.parent { "..".to_string() } else if e.is_dir { format!("{}/", e.name) } else { format!("{} ({} bytes)", e.name, e.size) };
-            out.push_str(&format!("{} {}\n", if i == self.cursor { ">" } else { " " }, name));
+            out.push_str(&format!("{} {}\n", if self.is_selected(i) { ">" } else { " " }, name));
         }
         if self.entries.len() > 30 {
             out.push_str(&format!("[{} more]\n", self.entries.len() - 30));
         }
-        out.push_str("(> marks the selected row)");
+        out.push_str("(> marks what is selected)");
         if let Some(i) = &self.info {
             out.push_str(&format!("\nInfo card for {}:", i.title));
             for (k, v) in &i.rows {
@@ -692,6 +847,12 @@ impl LauncherApp for Files {
 
     fn menu(&self) -> Vec<MenuItem> {
         let mut v = Vec::new();
+        let many = self.selection().len() > 1;
+        if many {
+            v.push(MenuItem::new("copy", "Copy"));
+            v.push(MenuItem::new("cut", "Cut"));
+            v.push(MenuItem::new("delete", "Delete..."));
+        }
         if let Some((e, _)) = self.selected() {
             v.push(MenuItem::new("open", if e.is_dir { "Open folder" } else { "Open" }));
             if !e.is_dir {
@@ -706,7 +867,7 @@ impl LauncherApp for Files {
         if self.clip.is_some() {
             v.push(MenuItem::new("paste", "Paste"));
         }
-        if self.restorable().is_some() {
+        if !self.restorable().is_empty() {
             v.push(MenuItem::new("restore", "Restore"));
         }
         if self.selected().is_some() {
@@ -717,6 +878,7 @@ impl LauncherApp for Files {
             v.push(MenuItem::new("empty", "Empty Trash..."));
         }
         v.push(MenuItem::new("newdir", "New Folder..."));
+        v.push(MenuItem::new("all", "Select All"));
         v.push(MenuItem::new("view", if self.view == View::Icons { "View as List" } else { "View as Icons" }));
         v.push(MenuItem::new("hidden", if self.hidden { "Hide hidden files" } else { "Show hidden files" }));
         v.push(MenuItem::new("home", "Go Home"));
@@ -730,12 +892,16 @@ impl LauncherApp for Files {
             return Some(Vec::new());
         }
         let at = self.row_at(x, y);
-        if let Some(i) = at {
+        // On one of the selected items the menu is for all of them.
+        if let Some(i) = at.filter(|&i| !self.is_selected(i)) {
             self.cursor = i;
+            self.marked = None;
         }
         let mut v = Vec::new();
+        if at.is_some() && self.selection().len() > 1 {
+            v.extend([MenuItem::new("delete", "Delete..."), MenuItem::new("copy", "Copy"), MenuItem::new("cut", "Cut")]);
         // Between the icons the menu is the folder's own.
-        if self.selected().is_some() && (at.is_some() || self.view == View::List) {
+        } else if self.selected().is_some() && (at.is_some() || self.view == View::List) {
             v.push(MenuItem::new("open", "Open"));
             if self.selected().is_some_and(|(e, _)| !e.is_dir) {
                 v.push(MenuItem::new("with", "Open With..."));
@@ -772,6 +938,7 @@ impl LauncherApp for Files {
     fn menu_action(&mut self, id: &str, _ctx: &Ctx) -> AppAction {
         match id {
             "open" => return self.open(),
+            "all" => self.select_all(),
             "with" => self.ask_open_with(),
             "newwin" => {
                 if let Some((_, path)) = self.selected().filter(|(e, _)| e.is_dir) {
@@ -840,9 +1007,36 @@ impl LauncherApp for Files {
                 Keycode::O => self.ask_open_with(),
                 Keycode::Num1 => self.set_view(View::Icons),
                 Keycode::Num2 => self.set_view(View::List),
+                Keycode::A => self.select_all(),
                 _ => {}
             }
             return AppAction::None;
+        }
+        if self.held.is_some() || self.band.is_some() {
+            if key == Keycode::Escape {
+                self.held = None;
+                self.band = None;
+            }
+            return AppAction::None;
+        }
+        // Shift with a move selects from where it started.
+        if mods.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD) {
+            let k = arrow_alias(key);
+            let grid = self.view == View::Icons;
+            if matches!(k, Keycode::Up | Keycode::Down | Keycode::Home | Keycode::End) || (grid && matches!(k, Keycode::Left | Keycode::Right)) {
+                let anchor = if self.marked.is_some() { self.anchor } else { self.cursor };
+                match k {
+                    Keycode::Up => self.move_row(-1),
+                    Keycode::Down => self.move_row(1),
+                    Keycode::Left => self.move_cursor(-1),
+                    Keycode::Right => self.move_cursor(1),
+                    Keycode::Home => self.move_cursor(-(self.cursor as isize)),
+                    _ => self.move_cursor(self.entries.len() as isize),
+                }
+                self.anchor = anchor;
+                self.select_range();
+                return AppAction::None;
+            }
         }
         match arrow_alias(key) {
             Keycode::F2 => self.ask_rename(),
@@ -897,6 +1091,7 @@ impl LauncherApp for Files {
                 self.scroll = if dy > 0 { self.scroll.saturating_sub(1) } else { (self.scroll + 1).min(max) };
             }
             PointerEvent::Down { x, y, button: 0, clicks } => {
+                let (toggle, shift) = std::mem::take(&mut self.mods);
                 let sb = self.scrollbar();
                 match sb.hit(x, y) {
                     Some(SbPart::Up) => self.scroll = self.scroll.saturating_sub(1),
@@ -908,19 +1103,106 @@ impl LauncherApp for Files {
                         if self.up_button().is_some_and(|b| contains(b, x, y)) {
                             self.up();
                         } else if let Some(i) = self.row_at(x, y) {
-                            self.cursor = i;
-                            if clicks >= 2 {
+                            let held = Held { idx: i, start: (x, y), pos: (x, y), active: false, outside: false };
+                            if shift {
+                                if self.marked.is_none() {
+                                    self.anchor = self.cursor;
+                                }
+                                self.cursor = i;
+                                self.select_range();
+                            } else if toggle {
+                                let mut m = self.names();
+                                let e = &self.entries[i];
+                                if !e.parent && !m.remove(&e.name) {
+                                    m.insert(e.name.clone());
+                                }
+                                self.cursor = i;
+                                self.anchor = i;
+                                self.marked = Some(m);
+                            } else if clicks >= 2 {
+                                self.cursor = i;
+                                self.marked = None;
                                 return self.open();
+                            } else {
+                                // A press on one of several selected keeps them all, to drag them.
+                                if !(self.marked.is_some() && self.is_selected(i)) {
+                                    self.marked = None;
+                                }
+                                self.cursor = i;
+                                self.anchor = i;
+                                self.held = (!self.entries[i].parent).then_some(held);
                             }
+                        } else if contains(self.area(), x, y) {
+                            let base = if toggle || shift { self.names() } else { BTreeSet::new() };
+                            let y = y + self.scroll as i32 * self.row_h();
+                            self.band = Some(Band { start: (x, y), pos: (x, y), base: base.clone(), moved: false });
+                            self.marked = Some(base);
                         }
                     }
                 }
             }
             PointerEvent::Drag { y, .. } if self.sb_drag => self.scroll = self.scrollbar().offset_for_y(y),
-            PointerEvent::Up { .. } => self.sb_drag = false,
+            PointerEvent::Drag { x, y, .. } if self.band.is_some() => self.pull_band(x, y),
+            PointerEvent::Drag { x, y, .. } => {
+                if let Some(h) = &mut self.held {
+                    h.pos = (x, y);
+                    h.outside = false;
+                    h.active |= (x - h.start.0).abs() > home::DRAG_SLOP || (y - h.start.1).abs() > home::DRAG_SLOP;
+                }
+            }
+            PointerEvent::Up { x, y, .. } => {
+                self.sb_drag = false;
+                self.band = None;
+                let Some(h) = self.held else { return AppAction::None };
+                if !h.active {
+                    // A plain click on one of several selected leaves just that one.
+                    self.held = None;
+                    self.marked = None;
+                    self.cursor = h.idx;
+                    return AppAction::None;
+                }
+                let dir = if h.outside { None } else { self.folder_at(x, y) };
+                let files = self.dragged();
+                self.held = None;
+                if let Some(dir) = dir.filter(|d| *d != self.dir) {
+                    let text = move_items(&files, &dir);
+                    self.refresh(None);
+                    return AppAction::Toast(text);
+                }
+            }
             _ => {}
         }
         AppAction::None
+    }
+
+    fn click_mods(&mut self, toggle: bool, shift: bool) {
+        self.mods = (toggle, shift);
+    }
+
+    fn dragged(&self) -> Vec<PathBuf> {
+        match self.held {
+            Some(h) if h.active => self.selection().into_iter().map(|i| i.1).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn drag_outside(&mut self) {
+        if let Some(h) = &mut self.held {
+            h.outside = true;
+        }
+    }
+
+    fn drag_end(&mut self) {
+        self.held = None;
+    }
+
+    fn drop_dir(&self, x: i32, y: i32) -> Option<PathBuf> {
+        // Anywhere else in the window (its path row) means the folder shown.
+        self.folder_at(x, y).or_else(|| Some(self.dir.clone()))
+    }
+
+    fn drag_over(&mut self, at: Option<(i32, i32)>) {
+        self.over = at;
     }
 
     fn draw(&mut self, c: &mut Canvas, assets: &mut AssetStore, ctx: &Ctx) {
@@ -952,7 +1234,10 @@ impl LauncherApp for Files {
         };
         let mut room = bar.right() - px - 6;
         if let Some((p, cut)) = &self.clip {
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = match p.as_slice() {
+                [one] => file_name(one),
+                _ => crate::launcher::i18n::tr_s(&format!("{} items", p.len())),
+            };
             let tag = chrome::fit_text(fs, &format!("{}: {name}", crate::launcher::i18n::tr(if *cut { "Cut" } else { "Copy" })), 96);
             let w = fs.measure_text(&tag);
             fs.draw_text(c, bar.right() - w - 6, bar.y() + 1, &tag, faint);
@@ -979,10 +1264,18 @@ impl LauncherApp for Files {
             let row = if self.entries.is_empty() { 0 } else { 1 };
             fs.draw_text(c, area.x() + 20, widgets::text_origin(area.y() + row * grid::ROW_H, grid::ROW_H), &msg, faint);
         }
+        // The folder a drag would drop into is lit, the button for the folder above too.
+        let drag = self.held.filter(|h| h.active && !h.outside);
+        let target = drag.map(|h| h.pos).or(self.over).and_then(|(x, y)| {
+            if self.up_button().is_some_and(|b| contains(b, x, y)) {
+                return Some(None);
+            }
+            self.row_at(x, y).filter(|&i| self.entries[i].is_dir && !(drag.is_some() && self.is_selected(i))).map(Some)
+        });
         let per = self.per_row();
         for (n, e) in self.entries.iter().enumerate().skip(self.scroll * per).take(self.shown_rows() * per) {
             let row = self.cell(n);
-            let sel = n == self.cursor;
+            let sel = self.is_selected(n) || target == Some(Some(n));
             if self.view == View::Icons {
                 let col = if e.name.starts_with('.') { faint } else { ink };
                 home::draw_file_tile(c, assets, fs, tm, &e.name, e.is_dir.then_some(e.icon), (row.x() + 2, row.y(), row.width() as i32 - 4), sel, col);
@@ -1016,6 +1309,20 @@ impl LauncherApp for Files {
             widgets::draw_row_rule(c, tm, row);
         }
         ui::draw_rect(c, area, line);
+        if target == Some(None) {
+            if let Some(b) = self.up_button() {
+                ui::draw_rect(c, b, ink);
+            }
+        }
+        if let Some(b) = self.band.as_ref().filter(|b| b.moved) {
+            let dy = self.scroll as i32 * self.row_h();
+            let a = self.area();
+            let x0 = b.start.0.min(b.pos.0).clamp(a.x(), a.right() - 1);
+            let x1 = b.start.0.max(b.pos.0).clamp(a.x(), a.right() - 1);
+            let y0 = (b.start.1.min(b.pos.1) - dy).clamp(a.y(), a.bottom() - 1);
+            let y1 = (b.start.1.max(b.pos.1) - dy).clamp(a.y(), a.bottom() - 1);
+            ui::draw_rect(c, Rect::new(x0, y0, (x1 - x0 + 1) as u32, (y1 - y0 + 1) as u32), ink);
+        }
         self.scrollbar().draw(c, tm, if self.sb_drag { Some(SbPart::Thumb) } else { None });
         if let Some(i) = &self.info {
             draw_info(c, ctx, i);
@@ -1023,7 +1330,48 @@ impl LauncherApp for Files {
         if let Some(d) = &self.modal {
             d.draw(c, fs, tm);
         }
+        if let Some(h) = drag {
+            draw_drag_tag(c, fs, tm, h.pos, &self.dragged());
+        }
     }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Move `files` into `dir` and say what happened (nothing is ever written over).
+pub fn move_items(files: &[PathBuf], dir: &Path) -> String {
+    let (mut done, mut failed) = (0, None);
+    for f in files {
+        if f.parent() == Some(dir) {
+            continue;
+        }
+        match fileops::move_to(f, dir) {
+            Ok(_) => done += 1,
+            Err(e) => failed = Some(e),
+        }
+    }
+    crate::launcher::i18n::tr_s(&match (failed, files) {
+        (Some(e), _) => e,
+        (None, _) if done == 0 => "It is already here".to_string(),
+        (None, [one]) => format!("Moved \"{}\" into \"{}\"", file_name(one), file_name(dir)),
+        (None, _) => format!("Moved {done} items into \"{}\"", file_name(dir)),
+    })
+}
+
+/// What is being dragged, in a small label by the pointer.
+pub fn draw_drag_tag(c: &mut Canvas, fs: &crate::font::FontSystem, tm: &crate::theme::ThemeManager, at: (i32, i32), files: &[PathBuf]) {
+    let text = match files {
+        [] => return,
+        [one] => chrome::fit_text(fs, &file_name(one), 120),
+        _ => crate::launcher::i18n::tr_s(&format!("{} items", files.len())),
+    };
+    let r = Rect::new(at.0 + 8, at.1 + 6, fs.measure_text(&text) as u32 + 8, grid::ROW_H as u32);
+    let sel = widgets::selection(tm);
+    widgets::draw_row_plate(c, tm, r);
+    ui::draw_rect(c, r, tm.get_color("foreground"));
+    fs.draw_text(c, r.x() + 4, widgets::text_origin(r.y(), grid::ROW_H), &text, sel.fg);
 }
 
 /// The Info card: a panel with the name as its title and label / value rows; the location wraps
@@ -1278,7 +1626,7 @@ mod tests {
         std::fs::write(base.join("work/a.txt"), "A").unwrap();
         f.reload(None);
         select(&mut f, "a.txt");
-        assert!(f.restorable().is_none(), "nothing to restore outside the Trash");
+        assert!(f.restorable().is_empty(), "nothing to restore outside the Trash");
         assert!(!f.menu().iter().any(|m| m.id == "restore" || m.id == "empty"));
         f.ask_delete();
         f.modal_key(Keycode::Right);
@@ -1498,6 +1846,68 @@ mod tests {
         assert_eq!(f.entries.len(), 3);
         assert_eq!(f.entries[f.cursor].name, "b.txt", "the selection stays on its file");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn several_are_selected_and_cut_pasted_and_trashed_together() {
+        let (base, mut f) = sandbox("many");
+        for n in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(base.join("work").join(n), n).unwrap();
+        }
+        std::fs::create_dir(base.join("work/sub")).unwrap();
+        f.reload(None);
+        select(&mut f, "a.txt");
+        f.move_cursor(0);
+        let (tm, fs, sys) = (crate::theme::ThemeManager::new(crate::theme::Theme::load_from_yaml("assets/themes/theme-black.yaml").unwrap()), crate::font::FontSystem::new(), crate::system::mock::MockBackend::new());
+        let ctx = Ctx { fs: &fs, tm: &tm, sys: &sys, now: crate::rt::now() };
+        f.key(Keycode::Down, Mod::LSHIFTMOD, false, &ctx);
+        assert_eq!(f.selection().len(), 2);
+        assert!(f.selected().is_none(), "Rename and Info are for one item");
+        f.copy_or_cut(true);
+        select(&mut f, "sub");
+        f.marked = None;
+        f.open();
+        f.paste();
+        assert!(base.join("work/sub/a.txt").exists() && base.join("work/sub/b.txt").exists() && !base.join("work/a.txt").exists());
+        f.select_all();
+        f.ask_delete();
+        f.modal_key(Keycode::Right);
+        f.modal_key(Keycode::Return);
+        assert!(!base.join("work/sub/a.txt").exists() && base.join("Trash/files/b.txt").exists());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_drag_onto_a_folder_moves_the_selection_there() {
+        let (base, mut f) = sandbox("drag");
+        for n in ["a.txt", "b.txt"] {
+            std::fs::write(base.join("work").join(n), n).unwrap();
+        }
+        std::fs::create_dir(base.join("work/sub")).unwrap();
+        f.reload(None);
+        let (tm, fs, sys) = (crate::theme::ThemeManager::new(crate::theme::Theme::load_from_yaml("assets/themes/theme-black.yaml").unwrap()), crate::font::FontSystem::new(), crate::system::mock::MockBackend::new());
+        let ctx = Ctx { fs: &fs, tm: &tm, sys: &sys, now: crate::rt::now() };
+        let mid = |f: &Files, n: &str| {
+            let r = f.cell(f.entries.iter().position(|e| e.name == n).unwrap());
+            (r.x() + 30, r.y() + 4)
+        };
+        f.select_all();
+        f.marked.as_mut().unwrap().remove("sub");
+        let ((x, y), (tx, ty)) = (mid(&f, "a.txt"), mid(&f, "sub"));
+        f.pointer(PointerEvent::Down { x, y, button: 0, clicks: 1 }, &ctx);
+        f.pointer(PointerEvent::Drag { x: tx, y: ty, dx: 0, dy: 0 }, &ctx);
+        assert_eq!(f.dragged().len(), 2);
+        f.pointer(PointerEvent::Up { x: tx, y: ty, button: 0 }, &ctx);
+        assert!(base.join("work/sub/a.txt").exists() && base.join("work/sub/b.txt").exists());
+        // Ctrl-click adds and takes away; a press on empty space lets go of everything.
+        let (x, y) = mid(&f, "sub");
+        f.click_mods(true, false);
+        f.pointer(PointerEvent::Down { x, y, button: 0, clicks: 1 }, &ctx);
+        assert!(f.selection().is_empty(), "it was the selected one");
+        f.pointer(PointerEvent::Down { x, y: f.area().bottom() - 1, button: 0, clicks: 1 }, &ctx);
+        f.pointer(PointerEvent::Drag { x: x + 20, y: f.area().y(), dx: 0, dy: 0 }, &ctx);
+        assert_eq!(f.selection().len(), 1, "the band reaches the folder");
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
