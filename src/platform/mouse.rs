@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use super::raw::{has_bit, parse_event, EVENT_SIZE};
 use super::keys::Input;
 use super::Shared;
 
@@ -31,13 +32,10 @@ pub fn has_rel_xy(caps: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// `capabilities/key` lists 64-bit hex words, most significant first. A mouse
+/// `capabilities/key` lists hex words of a C long, most significant first. A mouse
 /// has BTN_LEFT (0x110 = bit 272), which HDMI-CEC and IR receivers lack.
 pub fn has_btn_left(caps: &str) -> bool {
-    let words: Vec<u64> = caps.split_whitespace().filter_map(|w| u64::from_str_radix(w, 16).ok()).collect();
-    let bit = BTN_LEFT as usize;
-    let (word, off) = (bit / 64, bit % 64);
-    words.len() > word && words[words.len() - 1 - word] & (1u64 << off) != 0
+    has_bit(caps, BTN_LEFT, libc::c_ulong::BITS)
 }
 
 /// Event nodes that look like mice right now.
@@ -117,7 +115,7 @@ pub fn spawn(tx: Sender<Input>, shared: Arc<Shared>) -> io::Result<JoinHandle<()
     std::thread::Builder::new().name("mouse".into()).spawn(move || {
         let mut devs: HashMap<String, Dev> = HashMap::new();
         let mut next_scan = Instant::now();
-        let mut buf = [0u8; 24 * 32];
+        let mut buf = [0u8; EVENT_SIZE * 32];
         while !shared.quit.load(Ordering::Relaxed) {
             if Instant::now() >= next_scan {
                 next_scan = Instant::now() + Duration::from_secs(2);
@@ -159,10 +157,8 @@ pub fn spawn(tx: Sender<Input>, shared: Arc<Shared>) -> io::Result<JoinHandle<()
                         devs.remove(path);
                     }
                     Ok(n) => {
-                        for ev in buf[..n].chunks_exact(24) {
-                            let etype = u16::from_ne_bytes([ev[16], ev[17]]);
-                            let code = u16::from_ne_bytes([ev[18], ev[19]]);
-                            let value = i32::from_ne_bytes([ev[20], ev[21], ev[22], ev[23]]);
+                        for ev in buf[..n].chunks_exact(EVENT_SIZE) {
+                            let (etype, code, value) = parse_event(ev);
                             let inputs = dev.frame.feed(etype, code, value);
                             if shared.suspended.load(Ordering::Relaxed) {
                                 continue;
@@ -200,6 +196,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_pointer_width = "64")]
     fn a_mouse_has_btn_left_but_an_ir_receiver_does_not() {
         // BTN_LEFT/RIGHT/MIDDLE = bits 272..274 -> word 4 from the right, bits 16..18.
         assert!(has_btn_left("70000 0 0 0 0"));

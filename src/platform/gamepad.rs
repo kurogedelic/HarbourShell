@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use super::raw::{has_bit, parse_event, EVENT_SIZE};
 use super::keys::{Input, Pad};
 use super::Shared;
 
@@ -39,12 +40,9 @@ const BTN_DPAD_DOWN: u16 = 0x221;
 const BTN_DPAD_LEFT: u16 = 0x222;
 const BTN_DPAD_RIGHT: u16 = 0x223;
 
-/// `capabilities/key` lists 64-bit hex words, most significant first: a gamepad has BTN_SOUTH.
+/// `capabilities/key` lists hex words of a C long, most significant first: a gamepad has BTN_SOUTH.
 pub fn has_gamepad_button(caps: &str) -> bool {
-    let words: Vec<u64> = caps.split_whitespace().filter_map(|w| u64::from_str_radix(w, 16).ok()).collect();
-    let bit = BTN_SOUTH as usize;
-    let (word, off) = (bit / 64, bit % 64);
-    words.len() > word && words[words.len() - 1 - word] & (1u64 << off) != 0
+    has_bit(caps, BTN_SOUTH, libc::c_ulong::BITS)
 }
 
 /// Event nodes that look like gamepads right now.
@@ -199,7 +197,7 @@ pub fn spawn(tx: Sender<Input>, shared: Arc<Shared>) -> io::Result<JoinHandle<()
     std::thread::Builder::new().name("gamepad".into()).spawn(move || {
         let mut devs: HashMap<String, Dev> = HashMap::new();
         let mut next_scan = Instant::now();
-        let mut buf = [0u8; 24 * 32];
+        let mut buf = [0u8; EVENT_SIZE * 32];
         while !shared.quit.load(Ordering::Relaxed) {
             if Instant::now() >= next_scan {
                 next_scan = Instant::now() + Duration::from_secs(2);
@@ -239,10 +237,8 @@ pub fn spawn(tx: Sender<Input>, shared: Arc<Shared>) -> io::Result<JoinHandle<()
                         devs.remove(path);
                     }
                     Ok(n) => {
-                        for ev in buf[..n].chunks_exact(24) {
-                            let etype = u16::from_ne_bytes([ev[16], ev[17]]);
-                            let code = u16::from_ne_bytes([ev[18], ev[19]]);
-                            let value = i32::from_ne_bytes([ev[20], ev[21], ev[22], ev[23]]);
+                        for ev in buf[..n].chunks_exact(EVENT_SIZE) {
+                            let (etype, code, value) = parse_event(ev);
                             let inputs = dev.map.feed(etype, code, value);
                             if shared.suspended.load(Ordering::Relaxed) {
                                 continue;
@@ -272,6 +268,7 @@ mod tests {
     const FULL: Range = Range { min: -32768, max: 32767 };
 
     #[test]
+    #[cfg(target_pointer_width = "64")]
     fn a_gamepad_has_btn_south() {
         // BTN_SOUTH = 0x130 = bit 304: word 4 from the right, bit 48.
         assert!(has_gamepad_button("1000000000000 0 0 0 0"));

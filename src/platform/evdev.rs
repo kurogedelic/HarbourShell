@@ -14,6 +14,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::keys::{translate_press, Input, Modifiers, KEY_ESC, KEY_HOME};
+use super::raw::{parse_event, EVENT_SIZE};
 use super::Shared;
 
 /// Hold Esc this long inside an external app: SIGINT, then SIGKILL.
@@ -56,7 +57,7 @@ pub fn spawn(path: String, tx: Sender<Input>, shared: Arc<Shared>) -> io::Result
             let mut ptt = super::keys::PttDetector::default();
             let mut alt_clean = false;
             let mut alt_since = Instant::now();
-            let mut buf = [0u8; 24 * 16];
+            let mut buf = [0u8; EVENT_SIZE * 16];
             while !shared.quit.load(Ordering::Relaxed) {
                 // Failsafe watchdog for a hung external app.
                 let pgid = shared.child_pgid.load(Ordering::Relaxed);
@@ -96,11 +97,8 @@ pub fn spawn(path: String, tx: Sender<Input>, shared: Arc<Shared>) -> io::Result
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
                 };
-                // struct input_event { timeval(16); u16 type; u16 code; i32 value; }
-                for ev in buf[..n].chunks_exact(24) {
-                    let etype = u16::from_ne_bytes([ev[16], ev[17]]);
-                    let code = u16::from_ne_bytes([ev[18], ev[19]]);
-                    let value = i32::from_ne_bytes([ev[20], ev[21], ev[22], ev[23]]);
+                for ev in buf[..n].chunks_exact(EVENT_SIZE) {
+                    let (etype, code, value) = parse_event(ev);
                     if etype != EV_KEY {
                         continue;
                     }
