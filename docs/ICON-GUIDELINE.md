@@ -107,3 +107,17 @@ cd <repo root> && python3 tools/icons_atlas.py unpack all && python3 tools/icons
 - 新しいアイコンは、`-` の行を名前に変えるか、最後に行を足す。行を足してマスが足りなくなったら
   `icons_atlas.py grow <組>` で画像の高さを広げ、`icons_atlas.py guide <組>` で目安を作り直す。
 - `icons_atlas.py names all` で、全部のマスと書き出し先を出せる。
+
+## 6. メニューバーのアイコン(12 x 12)
+
+左上の錨、Wi-Fi、電池などは、上の3組とは別に `assets/statusbar-src/<名前>.png` に1つずつある。
+
+- 1コマ 12 x 12 px。状態がいくつかあるものは横に並べる(`wifi.png` は 60 x 12)。
+- 色は2つだけ。**黒**はテーマの文字色、**グレー**は薄い色で出る。ほかの色は、明るさでどちらかになる。
+- 描いたら、次を実行する。元データが別の場所にあるときは `--src <フォルダ>` を付ける。
+
+```bash
+cd <repo root> && python3 tools/gen_statusbar.py
+```
+
+`assets/images/statusbar/atlas_*.png` はこれで作られる。直接描き直すと、次に実行したときに消える。
