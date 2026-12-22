@@ -27,7 +27,7 @@ anti-aliasing, no footers.
   the sidebar's divider runs from the frame's top line to its bottom line; notes sit in `app_content()`.
 * **Home, Files, Sheet, Calendar, Calculator and World Clock also run down to the bottom** (nothing on y 169):
   Home's grid rows are 52 px from y 18 (names end on y 167) and its list has 10 rows of 15 px (y 18..166), the scroll
-  bar y 18..167; Files' list box and scroll bar end on y 168 (8 whole rows, the 5 px under them are the box's paper);
+  bar y 18..167; Files' path row ends on y 168 (8 whole list rows above it, the 5 px under them are the box's paper);
   Sheet's grid frame and column lines end on y 168 (7 whole rows); Calendar has a 17 px weekday band and 19 px weeks,
   grid and side panel ending on y 166 (the panel's shadow on y 168); Calculator has a 44 px display and 26 px keys, the
   digit strip ends on y 168; World Clock shows the whole map (121 rows, rule on y 137) and its plates end on y 168
@@ -335,7 +335,7 @@ Every app that works on files follows the same rules.
   Esc short closes a dialog; every dialog works with the mouse (buttons, rows, double click, wheel).
 * **Files shows a folder as icons or as a list** (View menu, Ctrl+1 / Ctrl+2; kept in `~/.local/share/harbour/files-view`, icons at first).
   Icons are the desk's (`home::draw_file_tile`): cells of 72..76 px, 52 px high in a window and 45 px on the Cardputer Zero's screen (4 x 3),
-  the arrows move in four directions, there is no `..` (the arrow button at the left of the path row or Backspace goes up). The list has a
+  the arrows move in four directions, there is no `..` (the arrow button at the left of the path row, along the bottom, or Backspace goes up). The list has a
   small folder or page, the name, the date and the size. The title is the folder's name (`App::window_title`). A folder that changes on disk
   is read again within about a second. Going into a folder stays in the window; Open in New Window (desk only) gives it its own.
 * **Open with** (`AppAction::Open { app, path }`): Enter in Files opens by extension (txt md log -> Text Editor; png jpg bmp gif -> Images;

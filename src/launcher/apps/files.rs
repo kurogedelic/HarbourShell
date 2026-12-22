@@ -2,7 +2,7 @@
 //!
 //! A folder shows as icons (the desk's own, arrows move in all four directions) or as a list with
 //! dates and sizes; the View menu or Ctrl+1 / Ctrl+2 switches, and the choice is kept. The window's
-//! title is the folder; the row under it has a button for the folder above, the path and the count.
+//! title is the folder; the row along the bottom has a button for the folder above, the path and the count.
 //! What changes in the folder shows by itself within a second or so.
 //!
 //! Enter (in the list also Right) opens a folder, or a file in the app for its type (txt/md/log -> Text Editor,
@@ -209,11 +209,16 @@ fn gap() -> i32 {
 fn list_x() -> i32 {
     pad()
 }
-fn path_y() -> i32 {
+fn list_y() -> i32 {
     grid::BAR_H + pad()
 }
-fn list_y() -> i32 {
-    path_y() + grid::ROW_H
+/// The path row, along the bottom; the list and its scroll bar end where it starts.
+fn path_y() -> i32 {
+    list_bottom() - grid::ROW_H
+}
+fn path_w() -> i32 {
+    // In a window the corner cell beside it is the resize mark's.
+    if roomy() { list_w() } else { bar_x() + grid::scroll_w() - list_x() }
 }
 fn bar_x() -> i32 {
     if roomy() { grid::sw() - pad() - grid::scroll_w() } else { grid::scroll_x() }
@@ -222,7 +227,7 @@ fn list_w() -> i32 {
     bar_x() - gap() - pad()
 }
 fn visible() -> usize {
-    ((grid::sh() - grid::WINDOW_INSET - list_y()) / grid::ROW_H) as usize
+    ((path_y() - list_y()) / grid::ROW_H).max(1) as usize
 }
 /// The list's box and the scroll bar run down to y 168 (1 px above the screen's last row); the
 /// 5 px under the last whole row are the box's paper, not an empty band.
@@ -283,7 +288,7 @@ impl Files {
     }
     /// Whole rows in view.
     fn shown_rows(&self) -> usize {
-        if self.view == View::List { visible() } else { ((list_bottom() - list_y()) / self.row_h()).max(1) as usize }
+        if self.view == View::List { visible() } else { ((path_y() - list_y()) / self.row_h()).max(1) as usize }
     }
     /// The cell of entry `i` (which may lie outside the view).
     fn cell(&self, i: usize) -> Rect {
@@ -591,10 +596,7 @@ impl Files {
     }
 
     fn scrollbar(&self) -> ScrollBar {
-        // On a bigger screen the bar runs the height of the path bar and the list together, and stops one
-        // 16 px cell short of the window's corner, where the resize mark is.
-        let (top, bottom) = if roomy() { (path_y(), list_bottom() - grid::ROW_H) } else { (list_y(), list_bottom()) };
-        let r = Rect::new(bar_x(), top, grid::scroll_w() as u32, (bottom - top) as u32);
+        let r = Rect::new(bar_x(), list_y(), grid::scroll_w() as u32, (path_y() - list_y()) as u32);
         ScrollBar::new(r, self.rows(), self.shown_rows(), self.scroll)
     }
 
@@ -933,8 +935,8 @@ impl LauncherApp for Files {
         let soft = tm.get_color("accent_soft");
         ui::fill_rect(c, Rect::new(0, grid::BAR_H, grid::sw() as u32, (grid::sh() - grid::BAR_H) as u32), tm.get_color("home_bg"));
 
-        // Path bar, boxed, with a rule under it.
-        let bar = Rect::new(list_x(), path_y(), list_w() as u32, grid::ROW_H as u32);
+        // Path bar, boxed, along the bottom.
+        let bar = Rect::new(list_x(), path_y(), path_w() as u32, grid::ROW_H as u32);
         ui::fill_rect(c, bar, alt);
         // The folder above: an arrow in a cell of its own.
         let px = match self.up_button() {
@@ -948,28 +950,27 @@ impl LauncherApp for Files {
             }
             None => bar.x() + 6,
         };
-        let mut path_w = bar.right() - px - 6;
+        let mut room = bar.right() - px - 6;
         if let Some((p, cut)) = &self.clip {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let tag = chrome::fit_text(fs, &format!("{}: {name}", crate::launcher::i18n::tr(if *cut { "Cut" } else { "Copy" })), 96);
             let w = fs.measure_text(&tag);
             fs.draw_text(c, bar.right() - w - 6, bar.y() + 1, &tag, faint);
-            path_w -= w + 8;
+            room -= w + 8;
         } else if self.error.is_none() {
             let n = self.entries.iter().filter(|e| !e.parent).count();
             let count = crate::launcher::i18n::tr_s(&if n == 1 { "1 item".to_string() } else { format!("{n} items") });
             let w = fs.measure_text(&count);
             fs.draw_text(c, bar.right() - w - 6, bar.y() + 1, &count, faint);
-            path_w -= w + 8;
+            room -= w + 8;
         }
         // "~/Documents/work": the home folder short, and the end of a long path kept (the folder
         // you are in matters more than where it starts).
-        let shown = chrome::fit_text_end(fs, &crate::launcher::fileops::tilde(&self.dir), path_w);
+        let shown = chrome::fit_text_end(fs, &crate::launcher::fileops::tilde(&self.dir), room);
         fs.draw_text(c, px, bar.y() + 1, &shown, ink);
-        widgets::draw_row_rule(c, tm, bar);
         ui::draw_rect(c, bar, line);
 
-        let area = Rect::new(list_x(), list_y(), list_w() as u32, (list_bottom() - list_y()) as u32);
+        let area = Rect::new(list_x(), list_y(), list_w() as u32, (path_y() + 1 - list_y()) as u32);
         ui::fill_rect(c, area, paper);
         if self.entries.iter().all(|e| e.parent) {
             // Nothing but ".." (or nothing at all): say so on the row below it.
