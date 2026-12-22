@@ -7,12 +7,14 @@
 //! dialog had no picture (or fall back to their own drawing, like [`crate::launcher::alert`]).
 //!
 //! Colours follow the app icons: black pixels are the theme's ink, grey ones its muted tone, white
-//! ones its icon white, transparent ones are not drawn.
+//! ones its icon white, transparent ones are not drawn. With colour icons on, `color/<name>.png` is
+//! shown as it was drawn instead.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::assets::{colour_icons, ColourIcon};
 use crate::gfx::Rect;
 use crate::gfx::Canvas;
 
@@ -85,9 +87,20 @@ pub fn get(icon: AlertIcon) -> Option<Arc<Mask>> {
     c.entry(key).or_insert_with(|| load_file(&path(icon)).map(Arc::new)).clone()
 }
 
+/// The icon's colour picture, read once; `None` when there is none or colour icons are off.
+fn colour(icon: AlertIcon) -> Option<Arc<ColourIcon>> {
+    static C: OnceLock<Mutex<HashMap<&'static str, Option<Arc<ColourIcon>>>>> = OnceLock::new();
+    if !colour_icons() {
+        return None;
+    }
+    let mut c = C.get_or_init(|| Mutex::new(HashMap::new())).lock().ok()?;
+    let load = || ColourIcon::load(&PathBuf::from(DIR).join("color").join(format!("{}.png", name(icon)))).ok().map(Arc::new);
+    c.entry(name(icon)).or_insert_with(load).clone()
+}
+
 /// Whether the icon can be shown (its file exists and has a drawing).
 pub fn available(icon: AlertIcon) -> bool {
-    get(icon).is_some()
+    colour(icon).is_some() || get(icon).is_some()
 }
 
 /// Draws `m` with its top-left at (x, y) in the theme's icon colours.
@@ -115,6 +128,9 @@ pub fn draw_mask(c: &mut Canvas, tm: &ThemeManager, m: &Mask, x: i32, y: i32) {
 
 /// Draws the system icon at (x, y) if it exists; returns whether something was drawn.
 pub fn draw(c: &mut Canvas, tm: &ThemeManager, icon: AlertIcon, x: i32, y: i32) -> bool {
+    if let Some(i) = colour(icon) {
+        return i.draw(c, Rect::new(x, y, SIZE as u32, SIZE as u32)).is_ok();
+    }
     match get(icon) {
         Some(m) => {
             draw_mask(c, tm, &m, x, y);

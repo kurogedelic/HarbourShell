@@ -229,12 +229,18 @@ pub fn icon_for_name(name: &str) -> Option<Package> {
     c.iter().find(|p| normalize(&p.name) == n || normalize(&p.id) == n || p.aliases.iter().any(|a| normalize(a) == n)).cloned()
 }
 
-/// Load each package's icon (`app/<id>/icon`) and its `res/` PNGs (`app/<id>/res/...`) into the store.
+/// Load each package's icon (`app/<id>/icon`; `icons/color.png` is its colour picture) and its `res/` PNGs (`app/<id>/res/...`) into the store.
 pub fn load_assets(assets: &mut crate::assets::AssetStore, pkgs: &[Package]) {
     for p in pkgs {
         if let Some(icon) = &p.icon {
             if let Err(e) = assets.load_icon_file(&icon_key(&p.id), icon) {
                 eprintln!("[apps] {}: icon {}: {e}", p.id, icon.display());
+            }
+        }
+        let colour = p.dir.join("icons/color.png");
+        if colour.is_file() {
+            if let Err(e) = assets.load_colour_file(&icon_key(&p.id), &colour) {
+                eprintln!("[apps] {}: icon {}: {e}", p.id, colour.display());
             }
         }
         let res = p.dir.join("res");

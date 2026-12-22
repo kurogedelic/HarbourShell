@@ -87,6 +87,7 @@ pub const JA: &[(&str, &str)] = &[
     ("Title font", "タイトル書体"),
     ("Invert", "反転"),
     ("Status bar", "ステータスバー"),
+    ("Color icons", "カラーアイコン"),
     ("Language", "言語"),
     // Lock Screen
     ("Style", "スタイル"),

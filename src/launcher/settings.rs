@@ -70,6 +70,11 @@ pub fn panel_is_mono() -> bool {
     PANEL_THEME.get().is_some_and(|p| p.0 == "1-bit")
 }
 
+/// Icons in their own colours, unless the user or the panel says otherwise (`harbour_color_icons`).
+pub fn apply_icon_colour(cfg: &Config) {
+    crate::assets::set_colour_icons(cfg.get_int("harbour_color_icons", 1) == 1 && panel_theme().is_none());
+}
+
 fn panel_theme() -> Option<(&'static str, &'static str)> {
     PANEL_THEME.get().copied()
 }
@@ -775,6 +780,7 @@ impl Settings {
                 row("Theme", Val::Text(self.theme_name().to_string())),
                 row("Invert", Val::Toggle(self.cfg_int("harbour_theme_invert", 0) == 1)),
                 row("Status bar", Val::Text(BAR_STYLES[self.cfg_int("harbour_statusbar", 0).clamp(0, 2) as usize].to_string())),
+                row("Color icons", Val::Toggle(self.cfg_int("harbour_color_icons", 1) == 1)),
             ],
             Page::Lock => vec![
                 row("Style", Val::Text(LOCK_STYLES[self.lock_style()].to_string())),
@@ -1276,6 +1282,12 @@ impl Settings {
             (Page::Theme, 1) => {
                 let on = self.cfg_int("harbour_theme_invert", 0) == 1;
                 self.cfg_set("harbour_theme_invert", (!on) as i64);
+                self.flush_cfg();
+                return Event::ThemeChanged;
+            }
+            (Page::Theme, 3) => {
+                let on = self.cfg_int("harbour_color_icons", 1) == 1;
+                self.cfg_set("harbour_color_icons", (!on) as i64);
                 self.flush_cfg();
                 return Event::ThemeChanged;
             }
@@ -3275,12 +3287,12 @@ mod tests {
         assert_eq!(labels(&s), ["Language", "Brightness", "Screen off", "Sleep", "Japanese dictionary", "Key hints"]);
         press(&mut s, Keycode::Escape);
         goto(&mut s, Page::Theme);
-        assert_eq!(labels(&s), ["Theme", "Invert", "Status bar"]);
+        assert_eq!(labels(&s), ["Theme", "Invert", "Status bar", "Color icons"]);
         press(&mut s, Keycode::Escape);
         goto(&mut s, Page::Lock);
         assert_eq!(labels(&s), ["Style", "Auto lock", "Lock screen off", "Show date", "Show battery", "Show update notice"]);
         // Every pop-up row offers its current value; Left adjusts exactly the slider and pop-up rows.
-        for (page, rows) in [(Page::Display, 4), (Page::Theme, 3), (Page::Lock, 6)] {
+        for (page, rows) in [(Page::Display, 4), (Page::Theme, 4), (Page::Lock, 6)] {
             for r in 0..rows {
                 if let Some(spec) = choice_spec(&page, r) {
                     assert_eq!(spec.values.len(), spec.labels.len());

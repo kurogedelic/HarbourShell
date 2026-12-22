@@ -1468,15 +1468,25 @@ impl Home {
                 ui::fill_rect(c, Rect::new(icon_rect.x() - 1, icon_rect.y() - 1, ICON + 2, ICON + 2), sel_bg);
             }
             match item.kind {
+                // The folder under a dragged tile opens.
+                Kind::Dir if drop == Some(idx) => {
+                    let _ = assets.blit_icon(c, assets.first_icon(&["icons/FolderOpen", "icons/Folder"]), icon_rect, icon_palette(tm));
+                }
                 Kind::App | Kind::File | Kind::Dir => draw_icon(c, assets, item, icon_rect, icon_palette(tm)),
                 // Folders (and Recent) show the drawn folder icon: four app icons shrunk to 12 px could
                 // not be read. Without the icon file, the old drawn folder card stays as a fallback.
                 Kind::Folder(_) | Kind::Recent => {
-                    if assets.size("icons/Folder").is_some() {
-                        let _ = assets.blit_icon(c, "icons/Folder", icon_rect, icon_palette(tm));
+                    let own = if item.kind == Kind::Recent { "icons/Recent" } else { "icons/AppFolder" };
+                    let key = if drop == Some(idx) { assets.first_icon(&["icons/FolderOpen", own, "icons/Folder"]) } else { assets.first_icon(&[own, "icons/Folder"]) };
+                    if assets.has_icon(key) {
+                        let _ = assets.blit_icon(c, key, icon_rect, icon_palette(tm));
                     } else {
                         draw_folder_icon(c, assets, icon_rect, &item.minis, ink, paper_cream, icon_palette(tm));
                     }
+                }
+                // The drawn arrow is black: on a dark theme the plain one, in the theme's ink, is easier to see.
+                Kind::Back if assets.shows_colour("icons/Back") && dark_on_light(tm) => {
+                    let _ = assets.blit_icon(c, "icons/Back", icon_rect, icon_palette(tm));
                 }
                 Kind::Back => draw_back_icon(c, icon_rect, ink),
             }
@@ -1589,11 +1599,12 @@ pub fn desk_items(dir: &std::path::Path, max: usize) -> Vec<Item> {
         .collect();
     v.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())).then_with(|| a.1.cmp(&b.1)));
     v.truncate(max);
+    let own = user_folders();
     v.into_iter()
         .map(|(is_dir, name, path)| Item {
             name,
+            icon: if is_dir { dir_icon(&path, &own) } else { "icons/File" }.to_string(),
             target: Target::Path(path),
-            icon: if is_dir { "icons/Folder" } else { "icons/File" }.to_string(),
             icon_selected: None,
             kind: if is_dir { Kind::Dir } else { Kind::File },
             minis: Vec::new(),
@@ -1664,7 +1675,37 @@ fn draw_icon(c: &mut Canvas, assets: &mut AssetStore, item: &Item, rect: Rect, p
     if item.kind == Kind::File {
         return crate::launcher::docicon::draw(c, assets, &item.name, rect, palette);
     }
-    let _ = assets.blit_icon(c, &item.icon, rect, palette);
+    let key = match item.kind {
+        Kind::Dir => assets.first_icon(&[item.icon.as_str(), "icons/Folder"]),
+        _ => assets.first_icon(&[item.icon.as_str(), "icons/NoIcon"]),
+    };
+    let _ = assets.blit_icon(c, key, rect, palette);
+}
+
+/// The theme writes dark ink on a lighter ground.
+fn dark_on_light(tm: &ThemeManager) -> bool {
+    let lum = |c: Color| c.r as u32 * 299 + c.g as u32 * 587 + c.b as u32 * 114;
+    lum(tm.get_color("foreground")) < lum(tm.get_color("home_bg"))
+}
+
+/// The icon of the folder at `path`: the user's own folders (also through a link to one) have theirs.
+fn dir_icon(path: &std::path::Path, own: &[(PathBuf, &'static str)]) -> &'static str {
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    own.iter().find(|(p, _)| *p == real).map_or("icons/Folder", |(_, k)| k)
+}
+
+fn user_folders() -> Vec<(PathBuf, &'static str)> {
+    use crate::launcher::fileops::{user_dir, UserDir};
+    [
+        (UserDir::Desktop, "icons/Desktop"),
+        (UserDir::Documents, "icons/Documents"),
+        (UserDir::Pictures, "icons/Pictures"),
+        (UserDir::Music, "icons/MusicFolder"),
+        (UserDir::Downloads, "icons/Downloads"),
+    ]
+    .into_iter()
+    .filter_map(|(d, k)| std::fs::canonicalize(user_dir(d)).ok().map(|p| (p, k)))
+    .collect()
 }
 
 /// Icon colours on the plain background: ink / muted / `icon_white`.
@@ -2273,6 +2314,24 @@ mod tests {
             std::fs::create_dir_all(d.join(f)).unwrap();
         }
         d
+    }
+
+    #[test]
+    fn the_users_own_folders_wear_their_own_icons() {
+        let d = std::env::temp_dir().join(format!("hb_dir_icon_{}", std::process::id()));
+        for n in ["Documents", "Other"] {
+            std::fs::create_dir_all(d.join(n)).unwrap();
+        }
+        let own = vec![(std::fs::canonicalize(d.join("Documents")).unwrap(), "icons/Documents")];
+        assert_eq!(dir_icon(&d.join("Documents"), &own), "icons/Documents");
+        assert_eq!(dir_icon(&d.join("Other"), &own), "icons/Folder");
+        assert_eq!(dir_icon(&d.join("gone"), &own), "icons/Folder");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(d.join("Documents"), d.join("link")).unwrap();
+            assert_eq!(dir_icon(&d.join("link"), &own), "icons/Documents", "a link to one looks like it");
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use crate::assets::{AssetStore, IconPalette};
-use crate::gfx::{Canvas, Rect};
+use crate::gfx::{Canvas, Color, Rect};
 use crate::launcher::keycap::mini;
 
 /// Read at the start, so a kind can be added on the device.
@@ -62,12 +62,14 @@ fn kinds() -> &'static Kinds {
 pub fn draw(c: &mut Canvas, assets: &mut AssetStore, name: &str, r: Rect, palette: IconPalette) {
     let (kind, label) = kinds().of(name);
     let own = format!("icons/doc/{kind}");
-    let key = if assets.size(&own).is_some() { own.as_str() } else { PAGE };
+    let key = if assets.has_icon(&own) { own.as_str() } else { PAGE };
+    // A colour page is white whatever the theme is, so its letters are black.
+    let ink = if assets.shows_colour(key) { Color::RGB(0, 0, 0) } else { palette.ink };
     let _ = assets.blit_icon(c, key, r, palette);
     if let Some(t) = label {
         // Ink on the page itself, clear of the shade along its bottom row.
         let (x, y, w, _) = BAND;
-        mini::draw(c, r.x() + x + (w - mini::width(&t)) / 2, r.y() + y + 1, &t, palette.ink);
+        mini::draw(c, r.x() + x + (w - mini::width(&t)) / 2, r.y() + y + 1, &t, ink);
     }
 }
 

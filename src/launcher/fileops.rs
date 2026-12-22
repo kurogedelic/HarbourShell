@@ -518,6 +518,7 @@ pub enum UserDir {
     Documents,
     Pictures,
     Music,
+    Downloads,
     /// The desk's folder: what Home shows beside the apps on a bigger screen.
     Desktop,
 }
@@ -528,6 +529,7 @@ impl UserDir {
             UserDir::Documents => "XDG_DOCUMENTS_DIR",
             UserDir::Pictures => "XDG_PICTURES_DIR",
             UserDir::Music => "XDG_MUSIC_DIR",
+            UserDir::Downloads => "XDG_DOWNLOAD_DIR",
             UserDir::Desktop => "XDG_DESKTOP_DIR",
         }
     }
@@ -537,6 +539,7 @@ impl UserDir {
             UserDir::Documents => "Documents",
             UserDir::Pictures => "Pictures",
             UserDir::Music => "Music",
+            UserDir::Downloads => "Downloads",
             UserDir::Desktop => "Desktop",
         }
     }

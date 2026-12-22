@@ -421,6 +421,9 @@ fn main() -> Result<(), String> {
     fs.display_cavs = true; // the title face is always Chicago (the Display setting was removed)
     harbour_shell::launcher::i18n::set(harbour_shell::launcher::i18n::Lang::from_index(cfg.lock().map(|c| c.get_int("harbour_lang", 0)).unwrap_or(0)));
     let theme_for = |cfg: &Arc<Mutex<Config>>| -> String {
+        if let Ok(c) = cfg.lock() {
+            harbour_shell::launcher::settings::apply_icon_colour(&c);
+        }
         std::env::var("HARBOUR_THEME").unwrap_or_else(|_| {
             let (i, inv) = cfg.lock().map(|c| (c.get_int("harbour_theme", 0), c.get_int("harbour_theme_invert", 0) == 1)).unwrap_or((0, false));
             harbour_shell::launcher::settings::theme_path(i, inv)
@@ -3379,6 +3382,8 @@ fn rebuild_home(
     for app in apps.iter().filter(|a| !hidden(&a.id)) {
         let key = if let Some(k) = icons::known_icon_for(&app.name) {
             k
+        } else if app.icon.is_none() && assets.has_icon("icons/ExternalApp") {
+            "icons/ExternalApp".to_string()
         } else {
             let tile = format!("tile/{}", app.id);
             if assets.get(&tile).is_none() {

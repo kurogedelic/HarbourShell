@@ -267,6 +267,15 @@ impl Canvas {
         Ok(())
     }
 
+    /// Darken what is already there to half, under every pixel of `mask` that has any alpha (a drop
+    /// shadow: black at 50%). `mask` is stretched over `dst_rect`.
+    pub fn shade<S: Source + ?Sized>(&mut self, mask: &S, dst_rect: Rect) {
+        let dst = self.to_surface_rect(dst_rect);
+        if let Some(clip) = self.target_clip() {
+            blit::shade(&mut self.surface, clip, mask, dst);
+        }
+    }
+
     /// Draw a 1-bit bitmap in the draw colour: set bits are drawn, clear bits are not.
     /// Rows are `stride` bytes apart and the leftmost pixel is the top bit of each
     /// byte (the layout `font.rs` uses). `bits` must hold `stride * h` bytes.
