@@ -19,6 +19,27 @@ Dictionary、Mail)は `assets/images/icons/`。元データは1枚のアトラ�
 - `--color sketch` は、まだカラーのないマスにモノクロの絵を下絵として置いた `*-color.new.png` を作る(上書きはしない)。
 - ダイアログの絵は、どのコマンドも `--color --system` を付ける。
 
+**書類アイコン**: ファイルの種類(カテゴリ)ごとに1枚描き、拡張子は本体が下の帯に書く。
+
+- 正本は `doc-icons-color.png` と `doc-icons.txt`。切り出しは `python3 tools/icons_atlas.py --docs --color unpack`。
+- 帯は x 8〜23、y 18〜25(16 x 8 px)。**ここには何も描かない**(拡張子が4文字まで入る)。絵はその上に描く。
+- どの拡張子がどの絵になるかは `assets/images/icons/doc/kinds.txt`。種類を足すときは、ここに1行と、絵を1枚足す。
+- 絵がまだない種類は、無地の書類(`File`)に拡張子だけが付く。
+
+**共有アイコンの追加分**: 本体に専用の絵がなく、別の絵や図形で代用しているもの。正本は `shared-icons-color.png` と
+`shared-icons.txt`、切り出しは `python3 tools/icons_atlas.py --shared --color unpack`。
+
+| 名前 | 使うところ | 今の代用 |
+| --- | --- | --- |
+| `AppFolder` | Home でアプリをまとめたフォルダ | `Folder`(本物のフォルダと同じ絵) |
+| `Recent` | Home の「最近使った項目」 | `Folder` |
+| `Back` | フォルダの中の「戻る」 | コードで描いた矢印 |
+| `ExternalApp` | 絵のない外部アプリ | コードで作る箱 |
+| `Link` | リンクの印。左下 12 x 12 に描き、ほかの絵に重ねる | なし |
+| `TrashFull` | 中身のあるゴミ箱 | `Trash` |
+| `Desktop` `Documents` `Pictures` `MusicFolder` `Downloads` | 決まったフォルダ | `Folder` |
+| `SDCard` `USBDrive` | 外付けの記憶装置 | なし |
+
 ## 1. キャンバスと余白
 
 - キャンバスは **32 x 32 px**。絵は **30 x 30 の安全領域**(外側1pxを空ける)の中に収める。

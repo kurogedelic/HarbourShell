@@ -1661,6 +1661,9 @@ fn draw_folder_glyph(c: &mut Canvas, x: i32, y: i32, col: Color) {
 
 /// Draw an app icon in the given three-tone palette (the old `_selected` variants are not used).
 fn draw_icon(c: &mut Canvas, assets: &mut AssetStore, item: &Item, rect: Rect, palette: IconPalette) {
+    if item.kind == Kind::File {
+        return crate::launcher::docicon::draw(c, assets, &item.name, rect, palette);
+    }
     let _ = assets.blit_icon(c, &item.icon, rect, palette);
 }
 

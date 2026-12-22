@@ -1,0 +1,22 @@
+# Document icons: which picture a file wears, by its extension.
+#
+#   <Picture> <ext> <ext> ...      <Picture>.png in this folder; without that file, the plain page (icons/File)
+#
+# The extension itself is written on the bottom 8 px of the icon by the shell: up to four letters or digits, a
+# longer one is cut. `graph=GRPH` writes something else. A new kind is a new line here and a new picture.
+# An extension on two lines belongs to the first one. Files with any other extension wear Document.
+Text      txt text md log rtf pdf doc
+Sheet     csv tsv xls xlsx ods
+Image     png jpg jpeg=JPG jpe=JPG gif bmp webp tif tiff=TIF svg ico pcx iff
+Sound     wav mp3 flac ogg m4a aac aif aiff=AIF opus raw pcm
+Module    mod xm s3m it mid midi=MID sid nsf vgm ym
+Video     mp4 mov avi mkv webm m4v mpg mpeg=MPG
+Binary    bin hex dat o so a uf2 srec s19 ihex=HEX
+Rom       rom nes sfc smc gb gbc gba n64 z64 sms gg pce ngp ws wsc a26 col
+Disk      img iso dsk d64 adf ima vhd qcow2=QCOW st toast=ISO cue
+Archive   zip gz tar tgz 7z xz bz2 zst rar lha lzh sit hqx
+Program   deb exe com elf app appimage=APP apk prg wasm
+Code      c h cpp hpp rs py js ts sh lua go java=JAVA swift bas asm s json yaml yml toml xml html=HTML htm css ini conf script
+Font      ttf otf bdf pcf fnt fon woff
+Graph     graph=GRPH
+Stack     hstack=STAK

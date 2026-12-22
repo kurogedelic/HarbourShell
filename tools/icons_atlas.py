@@ -51,6 +51,13 @@ and its dither in white or black on transparent). Icons smaller than 32 px are c
 #   icons_atlas.py --color sketch [out.png]   a copy of the colour atlas as big as the name list needs, with the
 #                           one-colour icon in every cell not coloured yet (default out: <atlas>.new.png; it never
 #                           overwrites a file)
+# Document icons (`--docs --color`): one picture per kind of file, doc-icons-color.png + doc-icons.txt, written to
+# assets/images/icons/doc/color/<Kind>.png. Which extensions wear a kind: assets/images/icons/doc/kinds.txt. The
+# shell writes the extension on the bottom band (x 8..23, y 18..25, grey in the overlay), so leave it empty.
+# `sketch` puts the plain page in every cell; a cell still like the page is not cut out.
+# More shared icons (`--shared --color`): places and states the shell has no picture of its own for,
+# shared-icons-color.png + shared-icons.txt -> assets/images/icons/color/<Name>.png. `sketch` starts each from the
+# coloured icon it belongs to (SKETCH_FROM); a cell still like that one is not cut out.
 # `--src DIR` reads the private sources from another folder (e.g. the main checkout from a git worktree).
 #
 # NOTE: the artwork sources (assets/icons-src/, assets/statusbar-src/) are kept private and are not in the public
@@ -72,6 +79,16 @@ if "--src" in sys.argv:  # the private sources live elsewhere (a git worktree ha
 COLOR = "--color" in sys.argv
 if COLOR:
     sys.argv.remove("--color")
+DOCS = "--docs" in sys.argv
+if DOCS:
+    sys.argv.remove("--docs")
+    if not COLOR:
+        sys.exit("the document icons are drawn in colour first: --docs --color")
+SHARED = "--shared" in sys.argv
+if SHARED:
+    sys.argv.remove("--shared")
+    if not COLOR:
+        sys.exit("the shared icons are drawn in colour first: --shared --color")
 SYSTEM = "--system" in sys.argv
 list_name, overlay_name = "builtin-icons.txt", "guide-overlay.png"
 if SYSTEM:
@@ -83,6 +100,9 @@ if COLOR:
     overlay_name = overlay_name.replace(".png", "-color.png")
     if not SYSTEM:
         list_name = "builtin-icons-color.txt"
+    if DOCS:
+        atlas_path = os.path.join(src, "doc-icons-color.png")
+        list_name, overlay_name = "doc-icons.txt", "doc-icons-overlay-color.png"
 atlas_given = "--atlas" in sys.argv
 if atlas_given:  # work on another atlas file (e.g. the black one)
     k = sys.argv.index("--atlas")
@@ -115,6 +135,26 @@ DEFAULT_DEST = {
 DEFAULT_DIR = "assets/images/icons"
 if SYSTEM:
     DEFAULT_DEST, DEFAULT_DIR = {}, "assets/images/system"
+if DOCS:
+    DEFAULT_DEST, DEFAULT_DIR = {}, "assets/images/icons/doc"
+    PAGE = os.path.join(root, "assets", "images", "icons", "color", "File.png")
+if SHARED:
+    if not atlas_given:
+        atlas_path = os.path.join(src, "shared-icons-color.png")
+    list_name, overlay_name = "shared-icons.txt", "shared-icons-overlay-color.png"
+    DEFAULT_DEST = {}
+    SKETCH_FROM = {"AppFolder": "Folder", "Recent": "Folder", "Desktop": "Folder", "Documents": "Folder", "Pictures": "Folder",
+                   "MusicFolder": "Folder", "Downloads": "Folder", "TrashFull": "Trash", "ExternalApp": "NoIcon"}
+
+
+def page(n):
+    """The coloured icon the sketch of `n` starts from (document and shared icons)."""
+    if DOCS:
+        return PAGE
+    base = SKETCH_FROM.get(n) if SHARED else None
+    return os.path.join(root, "assets", "images", "icons", "color", f"{base}.png") if base else ""
+
+
 names, dests = [], {}
 for line in open(os.path.join(src, list_name)):
     if not line.strip() or line.startswith("#"):
@@ -174,6 +214,9 @@ elif cmd == "unpack":
             # A colour atlas may also be shorter than the list: crop() gives an empty cell there.
             print(f"  {n}: empty cell, skipped")
             continue
+        if page(n) and icon.tobytes() == Image.open(page(n)).convert("RGBA").tobytes():
+            print(f"  {n}: still the plain {os.path.basename(page(n))[:-4]}, skipped")
+            continue
         done += 1
         os.makedirs(os.path.dirname(out), exist_ok=True)
         icon.save(out)
@@ -193,8 +236,9 @@ elif cmd == "sketch":
         if n == SKIP or new.crop((x, y, x + SIZE, y + SIZE)).getbbox():
             continue
         todo.append(n)
-        if os.path.exists(mono_dest(n)):
-            im = Image.open(mono_dest(n)).convert("RGBA")
+        base = page(n) or mono_dest(n)
+        if os.path.exists(base):
+            im = Image.open(base).convert("RGBA")
             new.paste(im, (x + (SIZE - im.width) // 2, y + (SIZE - im.height) // 2))
     new.save(out)
     print(f"wrote {out} ({new.width}x{new.height}); to colour: {', '.join(todo) or 'nothing'}")
@@ -248,6 +292,8 @@ elif cmd == "overlay":
         x, y = cell(i)
         d.rectangle([x, y, x + SIZE - 1, y + SIZE - 1], outline=(0, 200, 255, 255))
         d.rectangle([x + 1, y + 1, x + SIZE - 2, y + SIZE - 2], outline=(255, 0, 200, 255))
+        if DOCS:
+            d.rectangle([x + 8, y + 18, x + 23, y + 25], fill=(128, 128, 128, 160))
         if i < len(names) and names[i] != SKIP:
             n = names[i]
             lines = [n] if len(n) <= 7 else [n[: (len(n) + 1) // 2], n[(len(n) + 1) // 2:]]
