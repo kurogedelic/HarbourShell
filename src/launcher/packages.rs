@@ -196,7 +196,7 @@ pub fn scan(root: &Path) -> Vec<Package> {
                 aliases: Vec::new(),
                 builtin: b,
             }),
-            None => eprintln!("[apps] no package for {id} in {}", root.display()),
+            None => eprintln!("[apps] no package for {id} in {} (or it is hidden)", root.display()),
         }
     }
     out
@@ -256,7 +256,8 @@ mod tests {
     fn every_builtin_has_a_package_with_an_icon() {
         let pkgs = scan(&repo_apps());
         let ids: Vec<&str> = pkgs.iter().map(|p| p.id.as_str()).collect();
-        let want: Vec<&str> = builtins().iter().map(|(i, _)| *i).collect();
+        // Snake is kept in the tree but hidden (`NoDisplay=true` in its .desktop file).
+        let want: Vec<&str> = builtins().iter().map(|(i, _)| *i).filter(|i| *i != "snake").collect();
         assert_eq!(ids, want, "found from apps/, in Home order");
         for p in &pkgs {
             assert!(p.icon.is_some(), "{} has icon.png", p.id);

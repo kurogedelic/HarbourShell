@@ -237,19 +237,19 @@ fn several_tiles_are_marked_with_ctrl_clicks_a_band_and_select_all() {
          click:300:440,wait:100,expect:sel=1,\
          drag:470:30:750:40,wait:200,expect:sel=4,\
          click:300:440,wait:100,expect:sel=1,\
-         ctrl+a,wait:100,expect:sel=26,\
+         ctrl+a,wait:100,expect:sel=25,\
          Escape,wait:100,expect:sel=1",
     );
 }
 
 #[test]
 fn a_file_dragged_onto_a_folder_of_the_desk_folder_moves_into_it() {
-    // 26 apps fill the columns of 8 from the right edge: the folder "Box" is the 27th tile (column 3,
-    // row 2: x 492..564, y 128..172) and "a.txt" the 28th (row 3: y 180..224).
+    // 25 apps fill the columns of 8 from the right edge: the folder "Box" is the 26th tile (column 3,
+    // row 1: x 492..564, y 76..120) and "a.txt" the 27th (row 2: y 128..172).
     run_checked(
         "drop-into-folder",
         "800x480",
-        "wait:1500,drag:520:200:520:150,wait:600,expect:screen=home",
+        "wait:1500,drag:520:150:520:98,wait:600,expect:screen=home",
         None,
         &|d| {
             std::fs::create_dir_all(d.join("desktop").join("Box")).unwrap();
