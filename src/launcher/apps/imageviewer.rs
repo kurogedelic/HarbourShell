@@ -129,6 +129,14 @@ pub struct Picture {
     pub rgb: Vec<u8>,
 }
 
+impl Picture {
+    /// This picture rescaled to fit `area`; None when it already has that size.
+    fn fitted(&self, area: (i32, i32)) -> Option<Picture> {
+        let (w, h) = fit(self.w, self.h, area.0 as u32, area.1 as u32);
+        ((w, h) != (self.w, self.h)).then(|| Picture { w, h, rgb: resize_box(&self.rgb, self.w as usize, self.h as usize, w as usize, h as usize) })
+    }
+}
+
 /// Decode a file and scale it to fit the area.
 pub fn load(path: &Path) -> Result<Picture, String> {
     let (rgb, w, h) = crate::imgload::load_rgb24(path)?;
@@ -187,13 +195,30 @@ enum Ask {
     Delete,
 }
 
+/// The picture as it is on screen: its runs, where they lie, and what they were made for.
+struct Drawn {
+    mono: bool,
+    area: (i32, i32),
+    rect: Rect,
+    runs: Runs,
+}
+
+/// How long a window keeps its size before the picture is read again at that size (decoding a big
+/// photo on every step of a resize would make the corner lag behind the pointer).
+const SETTLE: Duration = Duration::from_millis(200);
+
 pub struct ImageViewer {
     modal: Option<Dialog<Ask>>,
     trash: Option<PathBuf>,
     files: Vec<PathBuf>,
     index: usize,
     pic: Option<Result<Picture, String>>,
-    runs: Option<(bool, Runs)>,
+    /// The area `pic` was scaled for. A resized window has another one: until the size has been still
+    /// for [`SETTLE`], the picture on hand is rescaled; then `tick` reads the file again.
+    pic_area: (i32, i32),
+    /// The area seen by the last draw since it stopped matching `pic_area`, and when it was first seen.
+    resized: Option<((i32, i32), Instant)>,
+    runs: Option<Drawn>,
     mono: bool,
     caption_until: Option<Instant>,
 }
@@ -206,7 +231,7 @@ pub fn make() -> Box<dyn LauncherApp> {
 impl ImageViewer {
     pub fn new(files: Vec<PathBuf>) -> Self {
         // The host initialises PNG only; JPG is requested here when the library has it.
-        ImageViewer { modal: None, trash: fileops::trash_dir(), files, index: 0, pic: None, runs: None, mono: false, caption_until: None }
+        ImageViewer { modal: None, trash: fileops::trash_dir(), files, index: 0, pic: None, pic_area: (0, 0), resized: None, runs: None, mono: false, caption_until: None }
     }
 
     fn show(&mut self, index: usize) {
@@ -291,6 +316,24 @@ impl ImageViewer {
             Some(o) => self.finish(o),
             None => AppAction::None,
         }
+    }
+
+    /// After a resize: read the picture again for the new area once the size has been still for
+    /// [`SETTLE`]. A file that can no longer be read leaves the picture on screen as it is.
+    fn reload_if_settled(&mut self) -> bool {
+        let now = (area_w(), area_h());
+        if !self.resized.is_some_and(|(a, since)| a == now && since.elapsed() >= SETTLE) {
+            return false;
+        }
+        self.resized = None;
+        let Some(path) = self.current() else { return false };
+        if let (Some(Ok(_)), Ok(p)) = (&self.pic, load(&path)) {
+            self.pic = Some(Ok(p));
+            self.runs = None;
+            self.pic_area = now;
+            return true;
+        }
+        false
     }
 
     fn toggle_mono(&mut self) {
@@ -416,7 +459,8 @@ impl LauncherApp for ImageViewer {
     }
 
     fn tick(&mut self, _ctx: &Ctx) -> bool {
-        match self.caption_until {
+        let reloaded = self.reload_if_settled();
+        reloaded | match self.caption_until {
             Some(t) if Instant::now() >= t => {
                 self.caption_until = None;
                 true
@@ -443,20 +487,31 @@ impl LauncherApp for ImageViewer {
         }
         if self.pic.is_none() {
             self.pic = Some(load(&self.files[self.index]));
+            self.pic_area = (area_w(), area_h());
+        }
+        let now = (area_w(), area_h());
+        if now == self.pic_area {
+            self.resized = None;
+        } else if self.resized.map(|(a, _)| a) != Some(now) {
+            self.resized = Some((now, Instant::now()));
         }
         match self.pic.as_ref().unwrap() {
             Err(e) => {
                 fs.draw_text(c, grid::MARGIN + 6, grid::BAR_H + grid::MARGIN + 4, &chrome::fit_text(fs, &crate::launcher::i18n::tr_s(&format!("Cannot open: {e}")), area_w() - 20), faint);
             }
             Ok(p) => {
-                let (ox, oy) = (area.x() + (area_w() - p.w as i32) / 2, area.y() + (area_h() - p.h as i32) / 2);
-                if self.runs.as_ref().map(|r| r.0) != Some(self.mono) {
-                    self.runs = Some((self.mono, build_runs(p, self.mono, ox, oy)));
+                // The runs hold screen positions, so another area needs new ones, not only another mode.
+                if !self.runs.as_ref().is_some_and(|d| d.mono == self.mono && d.area == now) {
+                    let scaled = (now != self.pic_area).then(|| p.fitted(now)).flatten();
+                    let p = scaled.as_ref().unwrap_or(p);
+                    let (ox, oy) = (area.x() + (now.0 - p.w as i32) / 2, area.y() + (now.1 - p.h as i32) / 2);
+                    self.runs = Some(Drawn { mono: self.mono, area: now, rect: Rect::new(ox, oy, p.w, p.h), runs: build_runs(p, self.mono, ox, oy) });
                 }
+                let d = self.runs.as_ref().unwrap();
                 if !self.mono {
-                    ui::fill_rect(c, Rect::new(ox, oy, p.w, p.h), Color::RGB(0, 0, 0));
+                    ui::fill_rect(c, d.rect, Color::RGB(0, 0, 0));
                 }
-                match &self.runs.as_ref().unwrap().1 {
+                match &d.runs {
                     Runs::Colour(v) => {
                         for (r, col) in v {
                             c.set_draw_color(*col);
@@ -471,7 +526,8 @@ impl LauncherApp for ImageViewer {
             let name = self.files[self.index].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let text = chrome::fit_text(fs, &format!("{}/{}  {}", self.index + 1, self.files.len(), name), area_w() - 16);
             let w = fs.measure_text(&text) + 8;
-            let r = Rect::new(4, grid::CONTENT_BOTTOM - 20, w as u32, 16);
+            // As far from the bottom in a taller window as on the 170 px screen.
+            let r = Rect::new(4, grid::CONTENT_BOTTOM - 20 + grid::sh() - grid::SCREEN_H, w as u32, 16);
             ui::fill_rect(c, r, tm.get_color("home_bg"));
             ui::draw_rect(c, r, ink);
             fs.draw_text(c, r.x() + 4, r.y() + 1, &text, ink);
@@ -638,6 +694,81 @@ mod tests {
         let has_paint = crate::launcher::apps::REGISTRY.iter().any(|d| d.name == "Paint");
         assert_eq!(v.menu().iter().any(|m| m.id == "paint"), has_paint, "Edit in Paint only with a Paint app");
         assert!(v.menu().iter().any(|m| m.id == "rename") && v.menu().iter().any(|m| m.id == "delete"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The pixels of `v` drawn in a window of `size`.
+    fn render(v: &mut ImageViewer, size: (i32, i32)) -> Vec<u16> {
+        use crate::font::FontSystem;
+        use crate::gfx::Surface;
+        use crate::system::mock::MockBackend;
+        use crate::theme::{Theme, ThemeManager};
+        let fs = FontSystem::new();
+        let tm = ThemeManager::new(Theme::load_from_yaml("assets/themes/theme-paper.yaml").unwrap());
+        let sys = MockBackend::new();
+        let ctx = Ctx { fs: &fs, tm: &tm, sys: &sys, now: chrono::Local::now() };
+        let mut assets = AssetStore::new().unwrap();
+        let mut c = Canvas::new(Surface::new(size.0 as u32, size.1 as u32));
+        grid::with_surface(size, || v.draw(&mut c, &mut assets, &ctx));
+        c.surface().pixels().to_vec()
+    }
+
+    #[test]
+    fn a_resized_window_draws_the_picture_as_a_new_window_of_that_size_does() {
+        let base = std::env::temp_dir().join(format!("harbour_imgresize_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        // 200 x 100, 24-bit BMP with a different colour in every corner.
+        let (w, h) = (200u32, 100u32);
+        let mut f = vec![b'B', b'M'];
+        f.extend((54 + w * 3 * h).to_le_bytes());
+        f.extend([0u8; 4]);
+        f.extend(54u32.to_le_bytes());
+        f.extend(40u32.to_le_bytes());
+        f.extend(w.to_le_bytes());
+        f.extend(h.to_le_bytes());
+        f.extend([1, 0, 24, 0]);
+        f.extend([0u8; 24]);
+        for y in 0..h {
+            for x in 0..w {
+                f.extend([if x < w / 2 { 0 } else { 255 }, if y < h / 2 { 0 } else { 255 }, 128u8]);
+            }
+        }
+        let path = base.join("a.bmp");
+        std::fs::write(&path, f).unwrap();
+        let fresh = |mono: bool, size| {
+            let mut v = ImageViewer::new(vec![path.clone()]);
+            v.mono = mono;
+            render(&mut v, size)
+        };
+        for mono in [false, true] {
+            let mut v = ImageViewer::new(vec![path.clone()]);
+            v.mono = mono;
+            for size in [(320, 170), (480, 300), (480, 200), (320, 170)] {
+                // At once: centred and fitted in the new area.
+                render(&mut v, size);
+                let (aw, ah) = grid::with_surface(size, || (area_w(), area_h()));
+                let r = v.runs.as_ref().unwrap().rect;
+                assert_eq!((r.width(), r.height()), fit(w, h, aw as u32, ah as u32), "mono {mono}, {size:?}");
+                assert_eq!((r.x(), r.y()), (AREA_X + (aw - r.width() as i32) / 2, AREA_Y + (ah - r.height() as i32) / 2));
+                // Once the size is still: the same pixels as a window opened at that size.
+                if let Some((_, since)) = &mut v.resized {
+                    *since -= SETTLE;
+                    assert!(grid::with_surface(size, || v.reload_if_settled()));
+                }
+                assert!(render(&mut v, size) == fresh(mono, size), "mono {mono}, {size:?}");
+                assert!(v.resized.is_none());
+            }
+        }
+        // The file is gone when the resize ends: the picture stays.
+        let mut v = ImageViewer::new(vec![path.clone()]);
+        render(&mut v, (320, 170));
+        std::fs::remove_file(&path).unwrap();
+        render(&mut v, (480, 300));
+        v.resized.as_mut().unwrap().1 -= SETTLE;
+        assert!(!grid::with_surface((480, 300), || v.reload_if_settled()));
+        render(&mut v, (480, 300));
+        assert!(matches!(v.pic, Some(Ok(_))));
         let _ = std::fs::remove_dir_all(&base);
     }
 
