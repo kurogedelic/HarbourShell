@@ -311,8 +311,11 @@ fn copy_rec(src: &Path, dst: &Path) -> io::Result<()> {
             let e = e?;
             copy_rec(&e.path(), &dst.join(e.file_name()))?;
         }
-    } else {
+    } else if md.is_file() {
         fs::copy(src, dst)?;
+    } else {
+        // Opening a named pipe to copy it would wait for a writer, with the whole shell.
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "Pipes, sockets and devices cannot be copied"));
     }
     Ok(())
 }
@@ -379,6 +382,10 @@ pub fn trash(path: &Path, trash: &Path) -> Result<PathBuf, String> {
     let info = trash.join("info");
     fs::create_dir_all(&files).map_err(err)?;
     fs::create_dir_all(&info).map_err(err)?;
+    // A folder that holds the Trash would be copied into itself until the disk or the path ran out.
+    if is_dir_nofollow(path) && inside(trash, path) {
+        return Err("This folder holds the Trash".into());
+    }
     let name = path.file_name().ok_or("Nothing to delete")?.to_string_lossy().into_owned();
     // The name must be free in files/ and its .trashinfo free in info/.
     let mut cand = unique_name(&files, &name);
@@ -1098,6 +1105,22 @@ mod tests {
         fs::write(d.join("big.txt"), vec![b'a'; (TEXT_MAX_BYTES + 1) as usize]).unwrap();
         assert!(read_text(&d.join("big.txt")).unwrap_err().contains("Too big"));
         assert!(read_text(&d).is_err());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_folder_holding_the_trash_stays_and_a_pipe_is_not_copied() {
+        let d = std::env::temp_dir().join(format!("fileops-guard-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("share/Trash")).unwrap();
+        fs::write(d.join("share/keep"), "k").unwrap();
+        assert!(trash(&d.join("share"), &d.join("share/Trash")).unwrap_err().contains("holds the Trash"));
+        assert!(d.join("share/keep").exists());
+        assert_eq!(fs::read_dir(d.join("share/Trash/files")).unwrap().count(), 0);
+        if std::process::Command::new("mkfifo").arg(d.join("pipe")).status().is_ok_and(|s| s.success()) {
+            assert!(copy_to(&d.join("pipe"), &d.join("share")).is_err());
+            assert!(!d.join("share/pipe").exists());
+        }
         let _ = fs::remove_dir_all(&d);
     }
 }

@@ -430,7 +430,7 @@ impl Yacht {
         if let Some(d) = self.path.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
-        std::fs::write(&self.path, self.pattern.to_text()).map_err(|e| e.to_string())
+        crate::launcher::fileops::save_file(&self.path, self.pattern.to_text().as_bytes()).map_err(|e| e.to_string())
     }
 
     fn wav_path(&self) -> PathBuf {

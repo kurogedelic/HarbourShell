@@ -712,7 +712,7 @@ impl Browser {
             if let Some(d) = p.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
-            let _ = std::fs::write(p, self.history.to_text());
+            let _ = crate::launcher::fileops::save_file(&p, self.history.to_text().as_bytes());
         }
     }
 
@@ -724,7 +724,7 @@ impl Browser {
             if let Some(d) = p.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
-            let _ = std::fs::write(p, self.bookmarks.to_text());
+            let _ = crate::launcher::fileops::save_file(&p, self.bookmarks.to_text().as_bytes());
         }
     }
 

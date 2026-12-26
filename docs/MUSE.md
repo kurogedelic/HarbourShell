@@ -60,7 +60,7 @@ Agent screen (tools::execute + confirmation card) ◄─ RemoteCall ◄─ muse-
   `session_id` is omitted by default = the main Muse chat (`""` means the same). An explicit id (`"session_id": "side-1"`) is still passed through, but side chats do not work on the device so far.
 * Error states (`MuseError::user_message()`, shown on the status row): **SdkMissing** (socket absent/refused: SDK not installed or stopped); **NoPermission** (user not in the service's group); **Offline** ("not connected to the Muse": unpaired, no/invalid token, or no network; the socket cannot tell which, so it points at `musegadget doctor`); NoAnswer; Uncertain; Timeout; Remote; Protocol.
 * **Safety:** Muse's LLM can now act on the device, but only through the Harbour tools above (no shell) and with your confirmation. The SDK's own built-ins `system.run`, `file.read`, `file.write` stay available to Muse and run as the install account: answer **no** to broad access at install, or use `--run-as` a restricted account.
-* Resources: the Python service on this device (352 MB RAM, ~120 MB available) is unmeasured. Voice, video and wake word are not wired in and not recommended until measured.
+* Resources: the Python service on this device (352 MB RAM, ~120 MB available) is unmeasured. Push-to-talk voice is wired in (`voice.rs`: hold Sym in the Agent; needs `muse.vm_id`) but has not been measured on the device; video and wake word are not wired in.
 
 ## 5. What the user has to do (nothing was run on the device)
 
@@ -95,4 +95,3 @@ Read-only check of the device (2026-11-18): Debian 13, Python 3.13.5, `python3-c
 * Voice mode through our ALSA path (we did not try it; the SDK opens the mic via PortAudio itself).
 * Tests: `cargo test --lib muse` (10 tests in `agent/muse.rs`, 1 in `agent/app.rs`): fake link, real Unix sockets, command server, confirmation flow, drop-in files vs tool list. All pass; they never touch Muse.
 * Muse may call a command that needs a confirmation card while you are away: it times out after 55 s with an error (nothing runs).
-* `tools/muse_bridge/device-guide.md` (not written by this change) names tools `id`/`key` that differ from the real tool arguments (`name`); check it before using it as a `device.guide`.
