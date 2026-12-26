@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 B=dist/bundle
 rm -rf "$B"; mkdir -p "$B/bin"
 cp dist/arm64/harbour-shell "$B/bin/"
+cp dist/arm64/harbour-sdl-shim.so "$B/bin/"
 # Dictionary generator only (no dictionary data): used by ime_install.sh if the user opts in.
 cp dist/arm64/harbour_ime_dict "$B/bin/"
 cp -r assets "$B/assets"

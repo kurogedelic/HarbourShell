@@ -21,7 +21,8 @@ docker run -i --rm \
     apt-get install -y -qq libsdl2-dev libsdl2-image-dev pkg-config >&2
     cargo build --release --locked --bin harbour-shell --bin harbour_probe --bin harbour_drmprobe --bin harbour_ime_dict >&2
     cargo test --release --locked --lib 2>&1 | tail -4 >&2
-    tar cf - -C /target/release harbour-shell harbour_probe harbour_drmprobe harbour_ime_dict
+    gcc -shared -fPIC -O2 -Wall tools/sdl_guest/shim.c -o /target/release/harbour-sdl-shim.so -ldl -lSDL2 >&2
+    tar cf - -C /target/release harbour-shell harbour_probe harbour_drmprobe harbour_ime_dict harbour-sdl-shim.so
   ' | tar xf - -C dist/arm64
 chmod +x dist/arm64/harbour-shell dist/arm64/harbour_probe dist/arm64/harbour_drmprobe dist/arm64/harbour_ime_dict
 file dist/arm64/harbour-shell

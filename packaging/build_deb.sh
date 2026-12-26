@@ -21,7 +21,8 @@ BIN=dist/arm64/harbour-shell
 SPLASH=dist/bundle/boot/splash.bmp
 [ -f "$SPLASH" ] || { echo "make the bundle first (it draws the boot picture): packaging/make_bundle.sh" >&2; exit 1; }
 OUT=dist/arm64/harbour-shell_${VERSION}_arm64.deb
-tar cf - --exclude=assets/icons-src --exclude=assets/statusbar-src --exclude=.DS_Store --exclude="._*" --exclude="assets/images/icons/Test*.png" "$BIN" dist/arm64/harbour_ime_dict "$SPLASH" assets apps packaging LICENSE NOTICE THIRD_PARTY.md THIRD_PARTY_LICENSES.md |
+[ -f dist/arm64/harbour-sdl-shim.so ] || { echo "build the binaries again: packaging/build_arm64.sh" >&2; exit 1; }
+tar cf - --exclude=assets/icons-src --exclude=assets/statusbar-src --exclude=.DS_Store --exclude="._*" --exclude="assets/images/icons/Test*.png" "$BIN" dist/arm64/harbour_ime_dict dist/arm64/harbour-sdl-shim.so "$SPLASH" assets apps packaging LICENSE NOTICE THIRD_PARTY.md THIRD_PARTY_LICENSES.md |
 docker run -i --rm rust:trixie sh -c '
   set -eu
   mkdir /work && tar xf - -C /work && cd /work
@@ -30,6 +31,7 @@ docker run -i --rm rust:trixie sh -c '
   mkdir -p $R/DEBIAN $R/usr/share/harbour-shell/bin $R/usr/lib/systemd/user $R/usr/bin
   install -m755 dist/arm64/harbour-shell $R/usr/share/harbour-shell/bin/harbour-shell
   install -m755 dist/arm64/harbour_ime_dict $R/usr/share/harbour-shell/bin/harbour_ime_dict
+  install -m644 dist/arm64/harbour-sdl-shim.so $R/usr/share/harbour-shell/bin/harbour-sdl-shim.so
   install -m755 packaging/ime_install.sh $R/usr/share/harbour-shell/ime_install.sh
   # One-time boot setup (sudo sh /usr/share/harbour-shell/install_system.sh): release the boot
   # splash once Harbour runs, and show the Harbour boot picture.

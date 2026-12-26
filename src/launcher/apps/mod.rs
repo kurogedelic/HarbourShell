@@ -8,6 +8,7 @@ use crate::launcher::app::AppDef;
 pub mod browser;
 pub mod camera;
 pub mod calendar;
+pub mod classic;
 pub mod devices;
 pub mod devtree;
 pub mod files;
@@ -56,6 +57,8 @@ pub const REGISTRY: &[AppDef] = &[
     AppDef { id: "yacht", name: "Yacht", make: yacht::make },
     AppDef { id: "harbourtalk", name: "HarbourTalk", make: harbourtalk::make },
     AppDef { id: "harbourstack", name: "Stacks", make: harbourstack::make },
+    AppDef { id: "classic", name: "Classic", make: classic::make },
+    AppDef { id: "love", name: "Love", make: classic::make_love },
 ];
 
 #[cfg(test)]
