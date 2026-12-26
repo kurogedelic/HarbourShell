@@ -185,6 +185,19 @@ pub fn parse_keys(s: &str) -> Result<Vec<Input>, String> {
 
 // ---------------------------------------------------------------- files
 
+/// The Agent's settings (they may hold API keys) and its saved chats: no tool call, from a model
+/// or from Muse, may read or list them. Files are told apart by device and inode, so another
+/// spelling or a symlink of the same place is refused too.
+fn is_private(real: &Path, home: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    let private: Vec<_> = [home.join(".config/harbour"), home.join(".local/share/harbour/agent"), super::config::config_path(), super::config::data_dir()]
+        .iter()
+        .filter_map(|p| id(p))
+        .collect();
+    real.ancestors().filter_map(id).any(|a| private.contains(&a))
+}
+
 /// A path under `$HOME` (symlinks resolved, so a link cannot lead out). `~` expands.
 pub fn home_path(raw: &str, home: &Path) -> Result<PathBuf, String> {
     let raw = raw.trim();
@@ -201,6 +214,9 @@ pub fn home_path(raw: &str, home: &Path) -> Result<PathBuf, String> {
     let home_real = home.canonicalize().map_err(|e| format!("home: {e}"))?;
     if !real.starts_with(&home_real) {
         return Err("only files under the home directory can be read".into());
+    }
+    if is_private(&real, home) {
+        return Err("the Agent's own settings and chats cannot be read".into());
     }
     Ok(real)
 }
@@ -410,6 +426,27 @@ mod tests {
         assert!(r.is_err(), "missing argument");
         let Exec::Done(r) = execute(&call("rm_rf", json!({})), &env, &mut restyle) else { panic!() };
         assert!(r.unwrap_err().contains("unknown tool"));
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn the_agents_settings_and_chats_cannot_be_read() {
+        let h = std::env::temp_dir().join(format!("agent-private-{}", std::process::id()));
+        for d in [".config/harbour", ".local/share/harbour/agent/chats", "docs"] {
+            std::fs::create_dir_all(h.join(d)).unwrap();
+        }
+        for f in [".config/harbour/agent.yaml", ".local/share/harbour/agent/chats/1.json", "docs/a.txt"] {
+            std::fs::write(h.join(f), "secret").unwrap();
+        }
+        std::os::unix::fs::symlink(h.join(".config/harbour/agent.yaml"), h.join("docs/link")).unwrap();
+        for p in [".config/harbour/agent.yaml", "docs/link", "docs/../.config/harbour/agent.yaml", ".local/share/harbour/agent/chats/1.json"] {
+            assert!(read_file(p, &h).unwrap_err().contains("cannot be read"), "{p}");
+        }
+        for p in [".config/harbour", ".local/share/harbour/agent"] {
+            assert!(list_dir(p, &h).unwrap_err().contains("cannot be read"), "{p}");
+        }
+        assert_eq!(read_file("docs/a.txt", &h).unwrap(), "secret", "other files still read");
+        assert!(list_dir(".local/share/harbour", &h).is_ok());
         let _ = std::fs::remove_dir_all(&h);
     }
 

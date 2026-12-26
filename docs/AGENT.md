@@ -22,7 +22,9 @@ Copy `docs/agent.example.yaml` to `~/.config/harbour/agent.yaml`, `chmod 600` it
 launcher with the key in its environment (e.g. `GROQ_API_KEY`), or put `api_key` in the file.
 `agent.yaml` is read first; `~/.config/harbour/agent.json` (`docs/agent.example.json`, `//` comments allowed)
 is the fallback when there is no YAML file. Provider and Auto-run are also in the chat's menu (Alt).
-Chats and the Agent's small state file live in `~/.local/share/harbour/agent/`.
+Chats and the Agent's small state file live in `~/.local/share/harbour/agent/`. The Agent's file tools (and so
+Muse) cannot read or list that folder, `~/.config/harbour/` or the config file in use; keys kept elsewhere
+under the home folder are not covered.
 
 Source: `src/launcher/agent/` (config, provider trait + openai/anthropic wire formats, curl transport, tools, history,
 input trait for a future microphone, the chat screen); `src/launcher/qr.rs` (the QR encoder, byte mode, level L,
