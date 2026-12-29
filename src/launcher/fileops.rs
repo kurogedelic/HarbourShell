@@ -29,6 +29,8 @@ pub enum OpenKind {
     Graph,
     /// A LÖVE game (`.love`).
     Love,
+    /// A console game (`classic::CONSOLES`).
+    Console,
 }
 
 impl OpenKind {
@@ -42,6 +44,7 @@ impl OpenKind {
             OpenKind::Stack => "Stacks",
             OpenKind::Graph => "Graph",
             OpenKind::Love => "Love",
+            OpenKind::Console => "Emulator",
         }
     }
 }
@@ -72,6 +75,8 @@ pub fn open_kind(p: &Path) -> Option<OpenKind> {
         Some(OpenKind::Graph)
     } else if e == "love" {
         Some(OpenKind::Love)
+    } else if crate::launcher::apps::classic::CONSOLES.iter().any(|c| e == c.extension) {
+        Some(OpenKind::Console)
     } else {
         None
     }
@@ -641,6 +646,7 @@ pub fn item_info(p: &Path) -> Result<ItemInfo, String> {
             Some(OpenKind::Stack) => "HyperCard stack",
             Some(OpenKind::Graph) => "Graph file",
             Some(OpenKind::Love) => "LÖVE game",
+            Some(OpenKind::Console) => "Console game",
             None => "File",
         }
     };

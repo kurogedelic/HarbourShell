@@ -121,7 +121,17 @@ static void take_input(void) {
     for (;;) {
         char c[512];
         ssize_t n = read(0, c, sizeof c);
-        if (n == 0) _exit(0);
+        if (n == 0) {
+            /* The window closed: ask the program to quit, so that it can save. */
+            static int asked;
+            if (!asked++) {
+                Event e;
+                memset(&e, 0, sizeof e);
+                e.key.type = 0x100; /* SDL_QUIT */
+                SDL_PushEvent(&e);
+            }
+            return;
+        }
         if (n < 0) return;
         for (ssize_t i = 0; i < n; i++) {
             if (c[i] != '\n') {

@@ -59,6 +59,7 @@ pub const REGISTRY: &[AppDef] = &[
     AppDef { id: "harbourstack", name: "Stacks", make: harbourstack::make },
     AppDef { id: "classic", name: "Classic", make: classic::make },
     AppDef { id: "love", name: "Love", make: classic::make_love },
+    AppDef { id: "emulator", name: "Emulator", make: classic::make_console },
 ];
 
 #[cfg(test)]

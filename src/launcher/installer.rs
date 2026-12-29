@@ -8,6 +8,7 @@
 //!
 //! Jobs:
 //! * [`Job::Apt`]: Debian packages (`sudo -S apt-get install -y ...`). Names are checked first.
+//! * [`Job::Core`]: an emulator core, downloaded and unpacked into the user's home (no password).
 //! * [`Job::ImeDict`]: the optional Japanese input dictionary (`ime_install.sh install --yes`,
 //!   into the user's home: no password).
 //!
@@ -39,6 +40,9 @@ pub enum Job {
     /// Uninstall Debian packages (an installed app).
     AptRemove(Vec<String>),
     ImeDict,
+    /// An emulator core: the Debian package is downloaded and its libretro core unpacked into the
+    /// user's home. No password, and none of what the package would pull in.
+    Core(String),
     /// Harbour Shell itself, this version (see `launcher::update`).
     Harbour(String),
 }
@@ -74,6 +78,9 @@ impl InstallReq {
     pub fn harbour(version: &str) -> Self {
         Self { job: Job::Harbour(version.to_string()), why: "Newer version. Files and settings stay.".into() }
     }
+    pub fn core(package: &str, why: &str) -> Self {
+        Self { job: Job::Core(package.into()), why: why.into() }
+    }
     pub fn ime_dict() -> Self {
         Self { job: Job::ImeDict, why: "Kanji conversion for Japanese input.".into() }
     }
@@ -82,6 +89,7 @@ impl InstallReq {
         match &self.job {
             Job::Apt(p) | Job::AptRemove(p) => p.join(", "),
             Job::ImeDict => i18n::tr_s("the Japanese dictionary"),
+            Job::Core(p) => p.clone(),
             Job::Harbour(v) => format!("Harbour Shell {v}"),
         }
     }
@@ -419,6 +427,59 @@ fn pump(mut child: std::process::Child, tx: &Sender<Msg>) -> (bool, String) {
     (child.wait().map(|s| s.success()).unwrap_or(false), all)
 }
 
+/// Where cores fetched by Harbour live.
+pub fn cores_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("HARBOUR_CORES") {
+        return d.into();
+    }
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into())).join(".local/share/harbour/cores")
+}
+
+/// `apt-get download` (apt checks what it fetches), then the cores out of the .deb.
+fn fetch_core(package: &str, tx: &Sender<Msg>) -> Result<(), String> {
+    if !valid_package(package) {
+        return Err("Bad package name".into());
+    }
+    let cores = cores_dir();
+    let work = cores.join(format!(".fetch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let done = unpack_core(package, &work, &cores, tx);
+    let _ = std::fs::remove_dir_all(&work);
+    done
+}
+
+fn unpack_core(package: &str, work: &std::path::Path, cores: &std::path::Path, tx: &Sender<Msg>) -> Result<(), String> {
+    let step = |mut command: Command| -> Result<(), String> {
+        let child = command.current_dir(work).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+        let (ok, output) = pump(child, tx);
+        if ok { Ok(()) } else { Err(explain_failure(&output)) }
+    };
+    let mut get = Command::new("apt-get");
+    get.args(["download", package]);
+    step(get)?;
+    let deb = std::fs::read_dir(work)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "deb"))
+        .ok_or("Nothing was downloaded")?;
+    let mut unpack = Command::new("dpkg-deb");
+    unpack.arg("-x").arg(&deb).arg("root");
+    step(unpack)?;
+    let mut found = 0;
+    let lib = work.join("root/usr/lib");
+    for arch in std::fs::read_dir(&lib).map_err(|e| e.to_string())?.flatten() {
+        for core in std::fs::read_dir(arch.path().join("libretro")).into_iter().flatten().flatten() {
+            if core.path().extension().is_some_and(|e| e == "so") {
+                std::fs::rename(core.path(), cores.join(core.file_name())).map_err(|e| e.to_string())?;
+                found += 1;
+            }
+        }
+    }
+    if found == 0 { Err("The package has no core".into()) } else { Ok(()) }
+}
+
 fn run(job: &Job, password: String, tx: &Sender<Msg>) -> Result<(), String> {
     match job {
         Job::Apt(pkgs) | Job::AptRemove(pkgs) => {
@@ -464,6 +525,7 @@ fn run(job: &Job, password: String, tx: &Sender<Msg>) -> Result<(), String> {
             let _ = std::fs::remove_dir_all(&dir);
             res
         }
+        Job::Core(package) => fetch_core(package, tx),
         Job::ImeDict => {
             let script = ime_script().ok_or("ime_install.sh not found")?;
             let child = Command::new("sh").arg(&script).args(["install", "--yes"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
@@ -529,6 +591,7 @@ fn run_mock(job: &Job, password: &str, tx: &Sender<Msg>) -> Result<(), String> {
             vec!["Reading package lists...".into(), "Building dependency tree...".into(), format!("Unpacking {} ...", p.join(" ")), format!("Setting up {} ...", p.join(" "))]
         }
         Job::ImeDict => vec!["downloading dictionary00.txt".into(), "downloading dictionary09.txt".into(), "converting...".into()],
+        Job::Core(p) => vec![format!("Get: {p}"), format!("unpacking {p}")],
         Job::Harbour(v) => {
             if password == "wrong" {
                 std::thread::sleep(Duration::from_millis(600));
@@ -547,6 +610,15 @@ fn run_mock(job: &Job, password: &str, tx: &Sender<Msg>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "downloads with apt: needs Debian and the network; set HARBOUR_CORES to an empty folder"]
+    fn a_core_is_fetched_without_a_password() {
+        let dir = std::env::var_os("HARBOUR_CORES").expect("HARBOUR_CORES");
+        let (tx, _rx) = channel();
+        assert_eq!(fetch_core("libretro-nestopia", &tx), Ok(()));
+        assert!(PathBuf::from(dir).join("nestopia_libretro.so").is_file());
+    }
 
     #[test]
     fn a_download_is_accepted_only_with_the_release_checksum() {

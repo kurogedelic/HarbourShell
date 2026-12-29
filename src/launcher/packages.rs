@@ -269,7 +269,7 @@ mod tests {
         // Snake is kept in the tree but hidden (`NoDisplay=true` in its .desktop file).
         // Classic is there only with its host program.
         let classic = crate::launcher::apps::classic::available();
-        let want: Vec<&str> = builtins().iter().map(|(i, _)| *i).filter(|i| *i != "snake" && *i != "love" && (classic || *i != "classic")).collect();
+        let want: Vec<&str> = builtins().iter().map(|(i, _)| *i).filter(|i| *i != "snake" && *i != "love" && *i != "emulator" && (classic || *i != "classic")).collect();
         assert_eq!(ids, want, "found from apps/, in Home order");
         for p in &pkgs {
             assert!(p.icon.is_some(), "{} has icon.png", p.id);

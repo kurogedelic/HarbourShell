@@ -148,6 +148,12 @@ pub trait LauncherApp {
         self.title()
     }
 
+    /// The install card this app asked for ([`AppAction::Install`]) was closed after it
+    /// succeeded: carry on with what was waiting for it.
+    fn installed(&mut self) -> AppAction {
+        AppAction::None
+    }
+
     /// Called every frame. Return true when the screen needs repainting
     /// (animation, a ticking clock, finished background work).
     fn tick(&mut self, _ctx: &Ctx) -> bool {

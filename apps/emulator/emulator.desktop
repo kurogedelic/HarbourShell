@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Emulator
+Exec=harbour:emulator
+Terminal=false
+Type=Application
+NoDisplay=true

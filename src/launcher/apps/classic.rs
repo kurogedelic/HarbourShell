@@ -1,14 +1,16 @@
-//! Guests in a Harbour window (experimental): classic Macintosh applications and LÖVE games.
+//! Guests in a Harbour window (experimental): classic Macintosh applications, LÖVE games and
+//! console games.
 //!
 //! Each runs in its own process, so a crash or a hang there never takes the shell with it: a
 //! Macintosh application in `harbour-classic-host` (built from `tools/classic_probe`; the
 //! emulator's licence stays in that program), a `.love` file in LÖVE with `tools/sdl_guest`
-//! preloaded. Both send pictures and take input the same way; this app only shows and passes on.
+//! preloaded, a console game in `tools/retro_host` with a libretro core. All send pictures and
+//! take input the same way; this app only shows and passes on.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -18,7 +20,7 @@ use crate::assets::AssetStore;
 use crate::gfx::{Canvas, Color, Image, Rect};
 use crate::grid;
 use crate::keys::{Keycode, Mod};
-use crate::launcher::installer::InstallReq;
+use crate::launcher::installer::{cores_dir, InstallReq};
 use crate::launcher::app::{AppAction, Ctx, LauncherApp, Sizing};
 use crate::launcher::widgets::{self, PointerEvent};
 use crate::ui;
@@ -52,13 +54,21 @@ struct Item {
 
 struct Host {
     child: Child,
-    input: ChildStdin,
+    input: Option<ChildStdin>,
     said: Receiver<Said>,
     heard: Instant,
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
+        // Closing its input asks the guest to leave: a game then writes its save. One that does
+        // not go in time is stopped. Its pictures are taken meanwhile so it is not left waiting.
+        drop(self.input.take());
+        let until = Instant::now() + LEAVE;
+        while Instant::now() < until && matches!(self.child.try_wait(), Ok(None)) {
+            while self.said.try_recv().is_ok() {}
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -69,6 +79,31 @@ impl Drop for Host {
 enum Runner {
     Classic,
     Love,
+    /// A console game in a libretro core.
+    Core,
+}
+
+/// A console Harbour can play: the file's extension, its libretro core and the Debian package
+/// the core comes in. A row is added once the core has been seen to keep up on the Cardputer.
+pub struct Console {
+    pub extension: &'static str,
+    core: &'static str,
+    package: &'static str,
+    name: &'static str,
+}
+
+pub const CONSOLES: &[Console] = &[Console { extension: "nes", core: "nestopia_libretro.so", package: "libretro-nestopia", name: "NES" }];
+
+fn console_for(path: &Path) -> Option<&'static Console> {
+    let e = path.extension()?.to_str()?;
+    CONSOLES.iter().find(|c| c.extension.eq_ignore_ascii_case(e))
+}
+
+/// The core Harbour fetched, else one the system has.
+fn core_path(core: &str) -> PathBuf {
+    let fetched = cores_dir().join(core);
+    let system = PathBuf::from(format!("/usr/lib/{}-linux-gnu/libretro", std::env::consts::ARCH)).join(core);
+    if !fetched.is_file() && system.is_file() { system } else { fetched }
 }
 
 /// `name` from the environment, else `beside` the shell's own program.
@@ -161,7 +196,7 @@ fn read_message(out: &mut impl BufRead) -> Option<Said> {
 }
 
 impl Host {
-    fn start(runner: Runner, love: &Path, app: &Path) -> Result<Host, String> {
+    fn start(runner: Runner, needs: &Path, app: &Path) -> Result<Host, String> {
         let (program, mut command) = match runner {
             Runner::Classic => (host_program(), Command::new(host_program())),
             Runner::Love => {
@@ -169,9 +204,18 @@ impl Host {
                 if !shim.is_file() {
                     return Err("harbour-sdl-shim.so is missing from this Harbour".into());
                 }
-                let mut c = Command::new(love);
+                let mut c = Command::new(needs);
                 c.env("HG_HOST", "1").env("LD_PRELOAD", shim).env("SDL_VIDEODRIVER", "offscreen").env("LOVE_GRAPHICS_USE_OPENGLES", "1");
-                (love.to_path_buf(), c)
+                (needs.to_path_buf(), c)
+            }
+            Runner::Core => {
+                let host = program("HARBOUR_RETRO_HOST", "harbour-retro-host");
+                if !host.is_file() {
+                    return Err("harbour-retro-host is missing from this Harbour".into());
+                }
+                let mut c = Command::new(&host);
+                c.arg(needs);
+                (host, c)
             }
         };
         let mut child = command
@@ -182,7 +226,8 @@ impl Host {
             .spawn()
             .map_err(|e| format!("{}: {e}", program.display()))?;
         let (Some(input), Some(out)) = (child.stdin.take(), child.stdout.take()) else { return Err("no pipes".into()) };
-        let (send, said) = channel();
+        // A few messages at most wait here: a guest that is not being listened to pauses.
+        let (send, said) = sync_channel(3);
         std::thread::spawn(move || {
             let mut out = BufReader::new(out);
             while let Some(m) = read_message(&mut out) {
@@ -191,7 +236,7 @@ impl Host {
                 }
             }
         });
-        Ok(Host { child, input, said, heard: Instant::now() })
+        Ok(Host { child, input: Some(input), said, heard: Instant::now() })
     }
 }
 
@@ -219,12 +264,27 @@ fn mac_key(ch: char) -> Option<u8> {
     }
 }
 
+/// How long a game's keys stay over its picture.
+const HINT: Duration = Duration::from_secs(4);
+
+/// How long a guest has to leave by itself when its window closes.
+const LEAVE: Duration = Duration::from_millis(600);
+
 pub struct Classic {
     runner: Runner,
-    /// Where LÖVE is, and whether this system can install it (apt: Linux only).
-    love: PathBuf,
+    /// What runs the file (LÖVE, or a core), and whether this system can install it (apt).
+    needs: PathBuf,
     can_install: bool,
-    /// A game was opened and LÖVE is not there yet.
+    /// The console of the game in this window.
+    console: Option<&'static Console>,
+    /// The keys shown over a game that has just started: until when, and whether sound is off.
+    hint: Option<(Instant, bool)>,
+    hinted: bool,
+    /// The file the running guest was started with.
+    running: PathBuf,
+    /// The game that waits for what runs it.
+    wanted: PathBuf,
+    /// A game was opened and what runs it is not there yet.
     missing: bool,
     /// A game waiting for the user's word that it may run.
     asking: Option<PathBuf>,
@@ -258,7 +318,7 @@ impl Classic {
             .filter(|p| p.is_file() && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
             .collect();
         files.sort();
-        Classic { runner: Runner::Classic, love: love_parts().0, can_install: cfg!(target_os = "linux"), missing: false, asking: None, host: None, files, cursor: 0, name: String::new(), frame: None, menus: Vec::new(), open: None, over: None, whole: false, held: false, error: None }
+        Classic { runner: Runner::Classic, needs: love_parts().0, can_install: cfg!(target_os = "linux"), console: None, hint: None, hinted: false, wanted: PathBuf::new(), running: PathBuf::new(), missing: false, asking: None, host: None, files, cursor: 0, name: String::new(), frame: None, menus: Vec::new(), open: None, over: None, whole: false, held: false, error: None }
     }
 
     fn run(&mut self, app: &Path) -> Result<(), String> {
@@ -266,9 +326,11 @@ impl Classic {
         (self.frame, self.open, self.over, self.error, self.held) = (None, None, None, None, false);
         self.menus.clear();
         self.name = app.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.host = Some(Host::start(self.runner, &self.love, app)?);
+        (self.hint, self.hinted) = (None, false);
+        self.running = app.to_path_buf();
+        self.host = Some(Host::start(self.runner, &self.needs, app)?);
         // Wait a moment for the first picture, so that the desk can size the window to it.
-        let until = Instant::now() + Duration::from_secs(if self.runner == Runner::Love { 4 } else { 2 });
+        let until = Instant::now() + Duration::from_secs(if self.runner == Runner::Classic { 2 } else { 4 });
         while self.frame.is_none() && self.error.is_none() && self.host.is_some() && Instant::now() < until {
             self.receive();
             std::thread::sleep(Duration::from_millis(10));
@@ -319,12 +381,17 @@ impl Classic {
     }
 
     fn tell(&mut self, line: String) {
-        if let Some(host) = &mut self.host {
-            let _ = writeln!(host.input, "{line}").and_then(|_| host.input.flush());
+        if let Some(input) = self.host.as_mut().and_then(|h| h.input.as_mut()) {
+            let _ = writeln!(input, "{line}").and_then(|_| input.flush());
         }
     }
 
     /// The guest's menus take a row of their own; a game has none.
+    /// A game takes the keys as they are pressed and let go, and has no menus of its own.
+    fn game(&self) -> bool {
+        self.runner != Runner::Classic
+    }
+
     fn menu_h(&self) -> i32 {
         if self.runner == Runner::Classic { MENU_H } else { 0 }
     }
@@ -335,7 +402,12 @@ impl Classic {
         let (mut w, mut h) = self.frame.as_ref().map_or((0, 0), |f| (f.width() as i32, f.height() as i32));
         let top = grid::BAR_H + self.menu_h();
         let (room_w, room_h) = (grid::sw(), grid::sh() - top);
-        if self.runner == Runner::Love && (w > room_w || h > room_h) {
+        if self.game() && w > 0 && h > 0 && room_w >= 2 * w && room_h >= 2 * h {
+            // A desk window with room to spare: whole multiples keep the pixels square.
+            let k = (room_w / w).min(room_h / h);
+            (w, h) = (w * k, h * k);
+        }
+        if self.game() && (w > room_w || h > room_h) {
             (w, h) = if w * room_h > h * room_w { (room_w, h * room_w / w) } else { (w * room_h / h, room_h) };
         }
         Rect::new(((room_w - w) / 2).max(0), top + ((room_h - h) / 2).max(0), w.max(1) as u32, h.max(1) as u32)
@@ -414,13 +486,23 @@ impl Classic {
 
 /// Ask the host to open `path` here: it then also sizes the window to the application.
 fn open(runner: Runner, path: PathBuf) -> AppAction {
-    let app = if runner == Runner::Love { "Love" } else { "Classic" };
+    let app = match runner {
+        Runner::Classic => "Classic",
+        Runner::Love => "Love",
+        Runner::Core => "Emulator",
+    };
     AppAction::Open { app: Some(app.into()), path }
 }
 
 pub fn make_love() -> Box<dyn LauncherApp> {
     let mut app = Classic::new();
     (app.runner, app.files) = (Runner::Love, Vec::new());
+    Box::new(app)
+}
+
+pub fn make_console() -> Box<dyn LauncherApp> {
+    let mut app = Classic::new();
+    (app.runner, app.files) = (Runner::Core, Vec::new());
     Box::new(app)
 }
 
@@ -436,7 +518,11 @@ pub fn make() -> Box<dyn LauncherApp> {
 
 impl LauncherApp for Classic {
     fn title(&self) -> String {
-        if self.runner == Runner::Love { "Love".into() } else { "Classic".into() }
+        match self.runner {
+            Runner::Classic => "Classic".into(),
+            Runner::Love => "Love".into(),
+            Runner::Core => "Emulator".into(),
+        }
     }
 
     fn window_title(&self) -> String {
@@ -459,9 +545,19 @@ impl LauncherApp for Classic {
     }
 
     fn open_path(&mut self, path: &Path) -> Result<(), String> {
+        // Opening what already runs brings it forward; starting again would lose the game.
+        if self.host.is_some() && self.running == path {
+            return Ok(());
+        }
         // A game is a program: it runs only once the user has said so.
-        self.missing = self.runner == Runner::Love && !self.love.is_file();
+        if self.runner == Runner::Core {
+            let console = console_for(path).ok_or("Harbour has no emulator for this file")?;
+            self.needs = core_path(console.core);
+            self.console = Some(console);
+        }
+        self.missing = self.game() && !self.needs.is_file();
         if self.missing {
+            self.wanted = path.to_path_buf();
             if !path.is_file() {
                 return Err("No such file".into());
             }
@@ -492,7 +588,7 @@ impl LauncherApp for Classic {
     }
 
     fn key_up(&mut self, key: Keycode) {
-        if self.runner == Runner::Love {
+        if self.game() {
             self.game_key(key, Mod::empty(), false);
         }
     }
@@ -503,7 +599,9 @@ impl LauncherApp for Classic {
 
     fn desk_size(&self) -> Option<(i32, i32)> {
         let f = self.frame.as_ref()?;
-        Some((f.width() as i32, f.height() as i32 + grid::BAR_H + self.menu_h()))
+        // A console's picture is small for a desk: it asks for twice the size.
+        let k = if self.runner == Runner::Core { 2 } else { 1 };
+        Some((f.width() as i32 * k, f.height() as i32 * k + grid::BAR_H + self.menu_h()))
     }
 
     fn keep_awake(&self) -> bool {
@@ -513,7 +611,10 @@ impl LauncherApp for Classic {
     fn key(&mut self, key: Keycode, mods: Mod, repeat: bool, _ctx: &Ctx) -> AppAction {
         if self.missing {
             return match key {
-                Keycode::RETURN if !repeat && self.can_install => AppAction::Install(InstallReq::apt(&["love"], "LOVE runs .love games.")),
+                Keycode::RETURN if !repeat && self.can_install => AppAction::Install(match self.console {
+                    Some(c) => InstallReq::core(c.package, &format!("It plays {} games.", c.name)),
+                    None => InstallReq::apt(&["love"], "LOVE runs .love games."),
+                }),
                 Keycode::ESCAPE => AppAction::Quit,
                 _ => AppAction::None,
             };
@@ -530,7 +631,7 @@ impl LauncherApp for Classic {
                 _ => return AppAction::None,
             }
         }
-        if self.host.is_some() && self.runner == Runner::Love {
+        if self.host.is_some() && self.game() {
             if !repeat {
                 self.game_key(key, mods, true);
             }
@@ -581,7 +682,7 @@ impl LauncherApp for Classic {
 
     fn text(&mut self, text: &str, _ctx: &Ctx) -> AppAction {
         // A game's text comes from its keys.
-        if self.runner == Runner::Love {
+        if self.game() {
             return AppAction::None;
         }
         for ch in text.chars() {
@@ -628,8 +729,45 @@ impl LauncherApp for Classic {
         AppAction::None
     }
 
-    fn tick(&mut self, _ctx: &Ctx) -> bool {
-        self.receive()
+    fn tick(&mut self, ctx: &Ctx) -> bool {
+        let mut changed = self.receive();
+        if self.game() && !self.hinted && self.host.is_some() && self.frame.is_some() {
+            let silent = ctx.sys.volume().is_some_and(|(percent, muted)| percent == 0 || muted);
+            (self.hint, self.hinted, changed) = (Some((Instant::now() + HINT, silent)), true, true);
+        }
+        if self.hint.is_some_and(|(until, _)| Instant::now() >= until) {
+            (self.hint, changed) = (None, true);
+        }
+        changed
+    }
+
+    fn installed(&mut self) -> AppAction {
+        if self.missing && self.needs.is_file() {
+            return open(self.runner, self.wanted.clone());
+        }
+        AppAction::None
+    }
+
+    /// Esc leaves the screens that wait for an answer; a running game gets it, and only holding
+    /// it (the shell's way out of any app) leaves.
+    fn esc_closes(&self) -> bool {
+        self.game() && self.host.is_none()
+    }
+
+    fn draws_key_hints(&self) -> bool {
+        self.game()
+    }
+
+    fn help(&self) -> Vec<(String, String)> {
+        if !self.game() {
+            return Vec::new();
+        }
+        let mut keys: Vec<(&str, &str)> = Vec::new();
+        if self.runner == Runner::Core {
+            keys.extend([("Arrows / WASD", "Move"), ("X / L", "A"), ("Z / K", "B"), ("Enter", "Start"), ("Space", "Select")]);
+        }
+        keys.push(("Hold Esc", "Quit"));
+        keys.into_iter().map(|(k, what)| (k.into(), what.into())).collect()
     }
 
     fn draw(&mut self, c: &mut Canvas, _assets: &mut AssetStore, ctx: &Ctx) {
@@ -641,10 +779,11 @@ impl LauncherApp for Classic {
 
         if self.missing {
             ui::fill_rect(c, body, paper);
-            let lines: &[&str] = if self.can_install {
-                &["This game needs LOVE.", "(Debian package: love)", "Enter: install   Esc: cancel", "Then open the game again."]
+            let (what, package) = self.console.map_or(("LOVE", "love"), |c| (c.name, c.package));
+            let lines = if self.can_install {
+                vec![format!("This game needs {what} support."), format!("(Debian package: {package})"), "Enter: install   Esc: cancel".into(), "The game then starts.".into()]
             } else {
-                &["LOVE games run on Linux only."]
+                vec!["This game runs on Linux only.".into()]
             };
             for (i, line) in lines.iter().enumerate() {
                 fs.draw_text(c, 8, grid::BAR_H + 8 + ITEM_H * i as i32, line, ink);
@@ -688,7 +827,23 @@ impl LauncherApp for Classic {
         } else {
             fs.draw_text(c, 8, grid::BAR_H + self.menu_h() + 4, "Loading...", faint);
         }
-        if self.runner == Runner::Love {
+        if self.game() {
+            if let Some((_, silent)) = self.hint {
+                let mut lines = Vec::new();
+                if silent {
+                    lines.push("Sound is off (volume 0)");
+                }
+                if self.runner == Runner::Core {
+                    lines.push("X: A  Z: B  Enter: start  Space: select");
+                }
+                lines.push("Hold Esc: quit");
+                let h = lines.len() as i32 * ITEM_H + 4;
+                let box_at = Rect::new(0, grid::sh() - h, grid::sw() as u32, h as u32);
+                ui::fill_rect(c, box_at, paper);
+                for (i, line) in lines.iter().enumerate() {
+                    fs.draw_text(c, 6, box_at.y() + 2 + ITEM_H * i as i32, line, ink);
+                }
+            }
             return;
         }
 
@@ -758,15 +913,42 @@ mod tests {
         let sys = crate::system::mock::MockBackend::new();
         let ctx = Ctx { fs: &fs, tm: &tm, sys: &sys, now: chrono::Local::now() };
         // Without LÖVE the game offers to install it and does not run.
-        (a.love, a.can_install) = (dir.join("no-love"), true);
+        (a.needs, a.can_install) = (dir.join("no-love"), true);
         assert_eq!(a.open_path(&game), Ok(()));
         assert!(a.missing && a.asking.is_none() && a.host.is_none());
         let AppAction::Install(req) = a.key(Keycode::RETURN, Mod::empty(), false, &ctx) else { panic!("no install card") };
         assert_eq!(req.command_line().as_deref(), Some("sudo apt install love"));
+        // Esc leaves this screen, and once LOVE is there the same game comes up by itself.
+        assert!(a.esc_closes());
+        assert_eq!(a.installed(), AppAction::None, "nothing was installed");
+        a.needs = game.clone();
+        assert_eq!(a.installed(), open(Runner::Love, game.clone()));
         // With it, the game asks before it runs.
-        a.love = game.clone();
         assert_eq!(a.open_path(&game), Ok(()));
         assert!(!a.missing && a.asking.is_some() && a.host.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_console_game_offers_its_core() {
+        let dir = std::env::temp_dir().join(format!("harbour_core_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let game = dir.join("G.NES");
+        std::fs::write(&game, b"NES").unwrap();
+        assert_eq!(console_for(&game).map(|c| c.name), Some("NES"));
+        let mut a = Classic::new();
+        (a.runner, a.files, a.can_install) = (Runner::Core, Vec::new(), true);
+        let fs = crate::font::FontSystem::new();
+        let tm = crate::theme::ThemeManager::new(crate::theme::Theme::load_from_yaml("assets/themes/theme-paper.yaml").unwrap());
+        let sys = crate::system::mock::MockBackend::new();
+        let ctx = Ctx { fs: &fs, tm: &tm, sys: &sys, now: chrono::Local::now() };
+        assert_eq!(a.open_path(&game), Ok(()));
+        // Unless this machine already has the core, opening offers to fetch it, without a password.
+        if a.missing {
+            let AppAction::Install(req) = a.key(Keycode::RETURN, Mod::empty(), false, &ctx) else { panic!("no card") };
+            assert_eq!(req, InstallReq::core("libretro-nestopia", "It plays NES games."));
+        }
+        assert!(a.open_path(&dir.join("x.zip")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
