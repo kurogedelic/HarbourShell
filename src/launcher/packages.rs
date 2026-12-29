@@ -180,6 +180,10 @@ pub fn parse(id: &str, text: &str, dir: &Path) -> Option<Package> {
 pub fn scan(root: &Path) -> Vec<Package> {
     let mut out: Vec<Package> = Vec::new();
     for (id, b) in builtins() {
+        // Experimental: only where its separate host program is installed.
+        if id == "classic" && !crate::launcher::apps::classic::available() {
+            continue;
+        }
         let dir = root.join(id);
         let found = std::fs::read_to_string(dir.join(format!("{id}.desktop")))
             .ok()
@@ -263,7 +267,9 @@ mod tests {
         let pkgs = scan(&repo_apps());
         let ids: Vec<&str> = pkgs.iter().map(|p| p.id.as_str()).collect();
         // Snake is kept in the tree but hidden (`NoDisplay=true` in its .desktop file).
-        let want: Vec<&str> = builtins().iter().map(|(i, _)| *i).filter(|i| *i != "snake").collect();
+        // Classic is there only with its host program.
+        let classic = crate::launcher::apps::classic::available();
+        let want: Vec<&str> = builtins().iter().map(|(i, _)| *i).filter(|i| *i != "snake" && *i != "love" && *i != "emulator" && (classic || *i != "classic")).collect();
         assert_eq!(ids, want, "found from apps/, in Home order");
         for p in &pkgs {
             assert!(p.icon.is_some(), "{} has icon.png", p.id);

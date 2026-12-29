@@ -13,6 +13,8 @@ of apps, drawn in 1-bit dots for its 320 × 170 screen and run from its keyboard
   it is a tool for your own network and your own devices.
 - **Sound and MIDI:** a tone generator, a level meter with spectrum, a tuner with a strobe band, and
   a MIDI app that plays notes from the keyboard and sends and records SysEx.
+- **Play:** open a `.love` or `.nes` file of your own from Files. Harbour offers what it needs the
+  first time, then runs it in a window.
 - **Learn it as you go:** stop for a moment and the keys you can press slide in at the bottom.
 
 **[Try it in your browser](https://kurogedelic.github.io/HarbourShell/)**: the desk with Paint, Calendar, Sheet, Text Editor, Files and more. Add [`?size=320x170`](https://kurogedelic.github.io/HarbourShell/?size=320x170) to see the Cardputer Zero's own screen. Apps that need the network, a terminal or a camera stay on the device.

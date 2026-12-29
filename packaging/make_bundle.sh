@@ -5,11 +5,14 @@ cd "$(dirname "$0")/.."
 B=dist/bundle
 rm -rf "$B"; mkdir -p "$B/bin"
 cp dist/arm64/harbour-shell "$B/bin/"
+cp dist/arm64/harbour-sdl-shim.so "$B/bin/"
+cp dist/arm64/harbour-retro-host "$B/bin/"
 # Dictionary generator only (no dictionary data): used by ime_install.sh if the user opts in.
 cp dist/arm64/harbour_ime_dict "$B/bin/"
 cp -r assets "$B/assets"
 # Built-in app packages (apps/<id>/: .desktop, icon.png, res/), next to assets/.
 cp -r apps "$B/apps"
+rm -rf "$B/apps/classic" # the Mac-only Classic experiment is not shipped
 find "$B/apps" -name .DS_Store -delete
 # Artwork sources / working files are kept private and are never shipped.
 rm -rf "$B/assets/icons-src" "$B/assets/statusbar-src" "$B/assets/.DS_Store" "$B/assets/images/.DS_Store" "$B/assets/images/icons/.DS_Store"

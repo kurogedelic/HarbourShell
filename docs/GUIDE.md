@@ -152,7 +152,24 @@ The device locks after the time you set. The lock screen shows the clock, the da
 
 <p><img src="screenshots/guide/en-lock-lock.png" width="320" alt="Lock screen"></p>
 
-## 10. Updating
+## 10. Games
+
+Open a game file of your own in Files. Harbour runs on Linux (the Cardputer Zero and Harbour Desktop
+on Linux); on a Mac these files do not run.
+
+| File | What it needs | How it is installed |
+|---|---|---|
+| `.love` (LÖVE) | the Debian package `love` | asks for your password |
+| `.nes` | a small emulator core | no password; kept in your home folder |
+
+Enter on the install card, and the game starts when it is done. A `.love` file is a program that can
+read and change your files, so Harbour asks before running it.
+
+**Hold Esc** to leave a game; a short press goes to the game. For `.nes`: arrows or WASD move,
+X / L is A, Z / K is B, Enter is Start, Space is Select. The keys show for a few seconds at the
+start, with a note if the sound is off.
+
+## 11. Updating
 
 Settings > System checks for a new version. To update by hand run the install one-liner again, or install the `.deb` from the [releases page](https://github.com/kurogedelic/HarbourShell/releases).
 

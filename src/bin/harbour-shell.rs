@@ -1185,6 +1185,12 @@ fn main() -> Result<(), String> {
                     }
                 }
                 installer = None;
+                if installed {
+                    if let Screen::App(a) = &mut screen {
+                        let action = a.installed();
+                        apply_app_action(action, &mut screen, &workdir, &shared, &mut toast);
+                    }
+                }
                 dirty = true;
                 force_full = true;
             }
